@@ -1,0 +1,26 @@
+name: Build IcelandCamera CMIOExtension
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tools/iceland_camera_cmio/**"
+      - ".github/workflows/build-iceland-camera-cmio.yml"
+
+jobs:
+  build-cmio:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build IcelandCamera.app + CMIOExtension (arm64)
+        run: |
+          chmod +x tools/iceland_camera_cmio/build_cmio.sh
+          tools/iceland_camera_cmio/build_cmio.sh "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out"
+          ditto -c -k --sequesterRsrc --keepParent IcelandCamera.app "$RUNNER_TEMP/IcelandCamera-arm64.zip"
+          ls -lh "$RUNNER_TEMP/IcelandCamera-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IcelandCamera-arm64
+          path: ${{ runner.temp }}/IcelandCamera-arm64.zip
