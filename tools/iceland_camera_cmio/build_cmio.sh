@@ -18,8 +18,8 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
   <key>CFBundleIdentifier</key><string>com.opd2511.icelandcamera</string>
   <key>CFBundleName</key><string>IcelandCamera</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.1</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSSystemExtensionUsageDescription</key><string>Enables OPPO Pad 5 Pro native front camera in macOS apps.</string>
 </dict>
@@ -32,6 +32,10 @@ cat > "$OUT_DIR/host.entitlements" << 'EOF'
 <plist version="1.0">
 <dict>
   <key>com.apple.developer.system-extension.install</key><true/>
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>com.opd2511.icelandcamera</string>
+  </array>
 </dict>
 </plist>
 EOF
@@ -46,9 +50,10 @@ cat > "$EXT/Contents/Info.plist" << 'EOF'
   <key>CFBundleIdentifier</key><string>com.opd2511.icelandcamera.ext</string>
   <key>CFBundleName</key><string>IcelandCameraExtension</string>
   <key>CFBundlePackageType</key><string>SYSX</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.1</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSSystemExtensionUsageDescription</key><string>OPPO Pad 5 Pro native front camera driver.</string>
   <key>CMIOExtension</key>
   <dict>
     <key>CMIOExtensionMachServiceName</key><string>com.opd2511.icelandcamera.ext</string>
@@ -62,7 +67,20 @@ cat > "$OUT_DIR/ext.entitlements" << 'EOF'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>com.apple.security.app-sandbox</key><false/>
+  <key>com.apple.security.app-sandbox</key><true/>
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>com.opd2511.icelandcamera</string>
+    <string>com.opd2511.icelandcamera.ext</string>
+  </array>
+  <key>com.apple.security.exception.iokit-user-client-class</key>
+  <array>
+    <string>IcelandCameraUserClient</string>
+  </array>
+  <key>com.apple.security.temporary-exception.iokit-user-client-class</key>
+  <array>
+    <string>IcelandCameraUserClient</string>
+  </array>
 </dict>
 </plist>
 EOF

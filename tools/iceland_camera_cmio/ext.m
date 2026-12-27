@@ -31,7 +31,7 @@ static void initGammaLUT(void) {
     });
 }
 
-// Unpack 1632x1224 MIPI RAW10 into 16-bit 0..1023 array, run Gray-World AWB + bilinear BGGR demosaic -> NV12 (420v).
+// Unpack 1632x1224 MIPI RAW10 into 16-bit 0..1023 array, run Gray-World AWB + highlight roll-off + bilinear BGGR demosaic -> NV12 (420v).
 static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
                                uint16_t *bayer,
                                uint8_t *yPlane, size_t yStride,
@@ -53,30 +53,39 @@ static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
         }
     }
 
-    // 2. Subsampled Gray-World AWB (SC820CS BGGR: (0,0)=B, (1,0)=G, (0,1)=G, (1,1)=R)
+    // 2. Subsampled Gray-World AWB ignoring saturated highlights (>=900) and dark floor (<=80)
     uint64_t sumR = 1, sumG = 1, sumB = 1;
+    uint32_t validPx = 0;
     for (int y = 16; y < kCamH - 16; y += 8) {
         const uint16_t *r0 = bayer + (size_t)y * kCamW;
         const uint16_t *r1 = r0 + kCamW;
         for (int x = 16; x < kCamW - 16; x += 8) {
-            int bv = (int)r0[x] - 64;     if (bv < 0) bv = 0;
-            int gv = ((int)r0[x + 1] + (int)r1[x]) / 2 - 64; if (gv < 0) gv = 0;
-            int rv = (int)r1[x + 1] - 64; if (rv < 0) rv = 0;
+            const int bRaw = r0[x];
+            const int gRaw = ((int)r0[x + 1] + (int)r1[x]) >> 1;
+            const int rRaw = r1[x + 1];
+            if (bRaw >= 900 || gRaw >= 900 || rRaw >= 900) continue;
+            if (bRaw <= 80 && gRaw <= 80 && rRaw <= 80) continue;
+            int bv = bRaw - 64; if (bv < 0) bv = 0;
+            int gv = gRaw - 64; if (gv < 0) gv = 0;
+            int rv = rRaw - 64; if (rv < 0) rv = 0;
             sumB += (uint64_t)bv;
             sumG += (uint64_t)gv;
             sumR += (uint64_t)rv;
+            validPx++;
         }
     }
-    float targetR = (float)sumG / (float)sumR;
-    float targetB = (float)sumG / (float)sumB;
-    if (targetR < 1.0f) targetR = 1.0f; else if (targetR > 2.6f) targetR = 2.6f;
-    if (targetB < 1.0f) targetB = 1.0f; else if (targetB > 2.6f) targetB = 2.6f;
-    *gainR = (*gainR) * 0.85f + targetR * 0.15f;
-    *gainB = (*gainB) * 0.85f + targetB * 0.15f;
+    if (validPx > 64) {
+        float targetR = (float)sumG / (float)sumR;
+        float targetB = (float)sumG / (float)sumB;
+        if (targetR < 1.0f) targetR = 1.0f; else if (targetR > 2.0f) targetR = 2.0f;
+        if (targetB < 1.0f) targetB = 1.0f; else if (targetB > 2.0f) targetB = 2.0f;
+        *gainR = (*gainR) * 0.85f + targetR * 0.15f;
+        *gainB = (*gainB) * 0.85f + targetB * 0.15f;
+    }
     const int grFix = (int)(*gainR * 256.0f);
     const int gbFix = (int)(*gainB * 256.0f);
 
-    // 3. Full-res 2x2-block bilinear BGGR demosaic + BT.601 video-range NV12
+    // 3. Full-res 2x2-block bilinear BGGR demosaic + highlight desaturation + BT.601 video-range NV12
     for (int y = 0; y < kCamH; y += 2) {
         const int ym = (y > 0) ? y - 1 : 1;
         const int yp = (y + 2 < kCamH) ? y + 2 : kCamH - 2;
@@ -112,12 +121,23 @@ static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
             int g11 = ((int)row1[x] + (int)row1[xp] + (int)row0[x + 1] + (int)rowP[x + 1]) >> 2;
             int b11 = ((int)row0[x] + (int)row0[xp] + (int)rowP[x] + (int)rowP[xp]) >> 2;
 
+            // Highlight roll-off prevents magenta/thermal wrap when one channel clips near 1023
             #define APPLY_AWB_LUT(r, g, b, outR, outG, outB) do { \
+                int mx = (r) > (g) ? (r) : (g); if ((b) > mx) mx = (b); \
                 int rr = (((r) > 64 ? ((r) - 64) : 0) * grFix) >> 8; \
+                int gg = ((g) > 64 ? ((g) - 64) : 0); \
                 int bb = (((b) > 64 ? ((b) - 64) : 0) * gbFix) >> 8; \
                 rr += 64; if (rr > 1023) rr = 1023; \
+                gg += 64; if (gg > 1023) gg = 1023; \
                 bb += 64; if (bb > 1023) bb = 1023; \
-                (outR) = gGammaLUT[rr]; (outG) = gGammaLUT[(g) > 1023 ? 1023 : (g)]; (outB) = gGammaLUT[bb]; \
+                if (mx > 880) { \
+                    int t = mx - 880; if (t > 128) t = 128; \
+                    int hi = rr > gg ? rr : gg; if (bb > hi) hi = bb; \
+                    rr = rr + (((hi - rr) * t) >> 7); \
+                    gg = gg + (((hi - gg) * t) >> 7); \
+                    bb = bb + (((hi - bb) * t) >> 7); \
+                } \
+                (outR) = gGammaLUT[rr]; (outG) = gGammaLUT[gg]; (outB) = gGammaLUT[bb]; \
             } while (0)
 
             uint8_t R0, G0, B0, R1, G1, B1, R2, G2, B2, R3, G3, B3;
@@ -135,8 +155,22 @@ static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
             int Ra = (R0 + R1 + R2 + R3) >> 2;
             int Ga = (G0 + G1 + G2 + G3) >> 2;
             int Ba = (B0 + B1 + B2 + B3) >> 2;
-            uv[x]     = (uint8_t)(((-38 * Ra - 74 * Ga + 112 * Ba + 128) >> 8) + 128);
-            uv[x + 1] = (uint8_t)(((112 * Ra - 94 * Ga - 18 * Ba + 128) >> 8) + 128);
+            int uVal = (((-38 * Ra - 74 * Ga + 112 * Ba + 128) >> 8) + 128);
+            int vVal = (((112 * Ra - 94 * Ga - 18 * Ba + 128) >> 8) + 128);
+            if (uVal < 16) uVal = 16; else if (uVal > 240) uVal = 240;
+            if (vVal < 16) vVal = 16; else if (vVal > 240) vVal = 240;
+            uv[x]     = (uint8_t)uVal;
+            uv[x + 1] = (uint8_t)vVal;
+        }
+
+        // Light 3-tap horizontal chroma smooth [1,2,1]/4 to suppress column color-FPN without softening luma
+        int prevU = uv[0], prevV = uv[1];
+        for (int x = 2; x < kCamW - 2; x += 2) {
+            int curU = uv[x], curV = uv[x + 1];
+            uv[x]     = (uint8_t)((prevU + (curU << 1) + uv[x + 2] + 2) >> 2);
+            uv[x + 1] = (uint8_t)((prevV + (curV << 1) + uv[x + 3] + 2) >> 2);
+            prevU = curU;
+            prevV = curV;
         }
     }
 }
@@ -244,12 +278,13 @@ static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
         kr = IOConnectCallScalarMethod(conn, 2, inArgs, 2, outArgs, &outCnt);
         if (kr != KERN_SUCCESS || outArgs[0] <= lastSeq || outArgs[1] >= nbufs) continue;
         lastSeq = outArgs[0];
+        const size_t frameStride = (outCnt >= 5 && outArgs[4] >= 2040 && outArgs[4] <= 4096) ? (size_t)outArgs[4] : stride;
         const uint8_t *raw = (const uint8_t *)(uintptr_t)(mapAddr + outArgs[1] * bufBytes);
 
         CVPixelBufferRef pb = NULL;
         if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &pb) != kCVReturnSuccess || !pb) continue;
         CVPixelBufferLockBaseAddress(pb, 0);
-        debayerRAW10ToNV12(raw, stride, bayer,
+        debayerRAW10ToNV12(raw, frameStride, bayer,
                            (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
                            (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 1), CVPixelBufferGetBytesPerRowOfPlane(pb, 1),
                            &gainR, &gainB);
