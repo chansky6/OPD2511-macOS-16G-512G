@@ -6,6 +6,8 @@
 #import <CoreVideo/CoreVideo.h>
 #import <IOKit/IOKitLib.h>
 #import <mach/mach_time.h>
+#import <mach/mach_vm.h>
+#import <time.h>
 #import <math.h>
 #import <stdatomic.h>
 
@@ -186,7 +188,7 @@ static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
     CMIOExtensionStreamProperties *p = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) p.activeFormatIndex = @(0);
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
-        p.frameDuration = CMTimeMake(1, kCamFPS);
+        p.frameDuration = (__bridge_transfer NSDictionary *)CMTimeCopyAsDictionary(CMTimeMake(1, kCamFPS), kCFAllocatorDefault);
     }
     return p;
 }
@@ -297,7 +299,7 @@ static void debayerRAW10ToNV12(const uint8_t *raw, size_t stride,
 }
 - (CMIOExtensionDeviceProperties *)devicePropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
     CMIOExtensionDeviceProperties *p = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
-    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) p.transportType = @(kIOAudioDeviceTransportTypeBuiltIn);
+    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) p.transportType = @(0x626c746e); // 'bltn' kIOAudioDeviceTransportTypeBuiltIn
     if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"OPPO Pad 5 Pro Front Camera";
     return p;
 }
