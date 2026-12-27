@@ -1419,6 +1419,19 @@ static void stopPointerHidObserver(void) {
 }
 @end
 
+static NSImage *padRoundedMaskImage(CGFloat radius) {
+    CGFloat edge = radius * 2.0 + 2.0;
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(edge, edge)];
+    [img lockFocus];
+    [[NSColor blackColor] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, edge, edge)
+                                     xRadius:radius yRadius:radius] fill];
+    [img unlockFocus];
+    img.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
+    img.resizingMode = NSImageResizingModeStretch;
+    return img;
+}
+
 // ============================================================================
 // Floating Quick Control Widget Panel (Long-press Menu Bar)
 // ============================================================================
@@ -2168,7 +2181,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                          NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView)
                                                 backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"一加平板3Pro控制台";
+    self.window.title = @"OPPO Pad 5 Pro 控制台";
     self.window.titleVisibility = NSWindowTitleHidden;
     self.window.titlebarAppearsTransparent = YES;
     self.window.movableByWindowBackground = YES;
@@ -2435,7 +2448,9 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     bg.layer.masksToBounds = YES;
     bg.layer.borderWidth = 1.0;
     bg.layer.borderColor = [[NSColor whiteColor] colorWithAlphaComponent:0.18].CGColor;
+    bg.maskImage = padRoundedMaskImage(18.0);
     panel.contentView = bg;
+    [panel invalidateShadow];
 
     // Header (y = 414..458)
     BrandBadgeView *logo = [[BrandBadgeView alloc] initWithFrame:NSMakeRect(14, H - 39, 26, 26)];
