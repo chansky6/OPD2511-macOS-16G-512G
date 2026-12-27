@@ -1,0 +1,24 @@
+name: Build OPD2511 PadTools (PadMonitor + PadFpsHud + PadAudio)
+
+on:
+  push:
+    paths:
+      - 'tools/pad_tools/**'
+      - '.github/workflows/build-pad-tools.yml'
+  workflow_dispatch:
+
+jobs:
+  build-pad-tools:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build PadTools arm64
+        run: |
+          chmod +x tools/pad_tools/build_pad_tools.sh
+          ./tools/pad_tools/build_pad_tools.sh "$RUNNER_TEMP/pad_tools_out"
+          cd "$RUNNER_TEMP/pad_tools_out"
+          ditto -c -k --sequesterRsrc . "$RUNNER_TEMP/OPD2511-PadTools-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OPD2511-PadTools-arm64
+          path: ${{ runner.temp }}/OPD2511-PadTools-arm64.zip
