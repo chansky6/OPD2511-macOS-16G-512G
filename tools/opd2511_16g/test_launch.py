@@ -117,6 +117,10 @@ class LaunchTests(unittest.TestCase):
             ("io-ready", None, "efi"), ("io-wake", None, "efi"), ("io-trace", None, "efi"),
             ("io-guard", None, "efi"),
             ("io-pools", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "efi"),
+            ("io-fit", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-stage", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-session", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-peach", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
         ):
             board = dict(buttons, performance=name, temporary=launch.PERF_SHA[name],
                          controls=board_io.profile(name), kernel=board_io.kernel_sha(name),
@@ -138,8 +142,35 @@ class LaunchTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         launch.check_package(dict(board, controls=board_io.profile("io-trace")),
                                              adreno=True, performance=name)
-                if name == "io-pools":
-                    expected = launch.POOL_BASE
+                if name in ("io-pools", "io-fit", "io-stage", "io-session", "io-peach"):
+                    expected = {"io-stage": launch.STAGE_BASE, "io-session": launch.SESSION_BASE,
+                                "io-peach": launch.PEACH_BASE}.get(name, launch.POOL_BASE)
+                    with self.assertRaises(ValueError):
+                        launch.check_package(dict(board, compression="efi" if name != "io-pools" else "lzma"),
+                                             adreno=True, performance=name)
+                if name == "io-session":
+                    self.assertEqual(board["controls"], dict(board_io.profile("io-stage"), session_status=True))
+                    for change in (dict(controls=board_io.profile("io-stage")),
+                                   dict(kernel=board_io.STAGE_KERNEL),
+                                   dict(temporary=launch.PERF_SHA["io-stage"])):
+                        with self.assertRaises(ValueError):
+                            launch.check_package(dict(board, **change), adreno=True, performance=name)
+                if name == "io-peach":
+                    self.assertEqual(board["controls"], dict(board_io.profile("io-session"),
+                                     wifi_chip="WCN7860 hw2.0", wifi_pci="17cb:110e", qdss_after_aux=True))
+                    for change in (dict(controls=board_io.profile("io-session")),
+                                   dict(kernel=board_io.SESSION_KERNEL),
+                                   dict(temporary=launch.PERF_SHA["io-session"])):
+                        with self.assertRaises(ValueError):
+                            launch.check_package(dict(board, **change), adreno=True, performance=name)
+                if name in ("io-stage", "io-session", "io-peach"):
+                    self.assertTrue(board["controls"]["manual_radio"] and board["controls"]["cancel_guard"])
+                    self.assertFalse(board["controls"]["sound"] or board["controls"]["backlight"])
+                    for change in (dict(controls=board_io.profile("io-fit")),
+                                   dict(kernel=board_io.POOL_KERNEL),
+                                   dict(temporary=launch.PERF_SHA["io-fit"])):
+                        with self.assertRaises(ValueError):
+                            launch.check_package(dict(board, **change), adreno=True, performance=name)
                 for option in ("timed_lock", "readback", "wifi_ready_check"):
                     changed = dict(board["controls"])
                     changed[option] = not changed[option]

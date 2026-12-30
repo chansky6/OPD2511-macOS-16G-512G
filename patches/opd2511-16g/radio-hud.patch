@@ -1,0 +1,85 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1380,9 +1380,15 @@
+ static void
+ opd_wifi_line(char *line, unsigned size)
+ {
+-    // Phase, peak pages, allocation misses, completed scans, network count.
+-    snprintf(line, size, "WIFI %x PAGES %u MISS %u SCAN %u BSS %u",
+-        native_wifi_stats[0], native_wifi_stats[25], native_wifi_stats[26],
++    static const char *const labels[] = {
++        "WAIT","FILES","NET","DESK","READY","MAP","POWER","PCIE",
++        "SMMU","DMA","CTL","MSI","START","BOOT","EN0","UP"
++    };
++    unsigned step = native_wifi_stats[19];
++    snprintf(line, size, "WIFI %s%s F%u E%d C%u M%u S%u B%u",
++        native_wifi_stats[0]==0xffffffffu ? "ERR " : "",
++        step<16 ? labels[step] : "UNKNOWN", native_wifi_stats[20],
++        (int)native_wifi_stats[21], native_wifi_stats[22], native_wifi_stats[26],
+         native_wifi_stats[27], native_wifi_stats[28]);
+ }
+ 
+@@ -1392,6 +1398,38 @@
+ extern volatile uint32_t native_legacy_retirement_calls, native_legacy_rej_reason;
+ extern volatile uint64_t native_gop_wait_stats[7], native_legacy_swap_timeouts;
+ extern void opd2511_queue_box(const char [5][64]);
++extern volatile uint32_t native_touch_count;
++extern void opd2511_wifi_row(const char *);
++static unsigned opd_wifi_show;
++void opd2511_wifi_preview(void);
++void opd2511_wifi_tick(void);
++
++// Display one diagnostic line on request. Never wait for a GPU transfer,
++// copy a desktop surface, or acknowledge an unfinished swap.
++void
++opd2511_wifi_preview(void)
++{
++    if (!__atomic_load_n(&opd_wifi_show, __ATOMIC_ACQUIRE) || opd2511_observation!=1 ||
++        __atomic_exchange_n(&opd_offer_guard, 1u, __ATOMIC_ACQUIRE)) return;
++    uint64_t done = __atomic_load_n(&native_gop_gpu_completions, __ATOMIC_ACQUIRE);
++    if (done && native_gop_gpu_offers==done && !native_gop_gpu_failures && !native_gop_gpu_abandoned) {
++        char status[64];
++        opd_wifi_line(status, sizeof(status));
++        opd2511_wifi_row(status);
++    }
++    __atomic_store_n(&opd_offer_guard, 0u, __ATOMIC_RELEASE);
++}
++
++void
++opd2511_wifi_tick(void)
++{
++    static unsigned ticks;
++    if (__atomic_load_n(&native_touch_count, __ATOMIC_ACQUIRE)==3) ticks=5;
++    else if (ticks) --ticks;
++    __atomic_store_n(&opd_wifi_show, ticks, __ATOMIC_RELEASE);
++    if (ticks) opd2511_wifi_preview();
++}
++
+ void opd2511_queue_poll(unsigned);
+ void
+ opd2511_queue_poll(unsigned elapsed)
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -216,6 +216,22 @@
+     __atomic_store_n(&opd2511_screen.state, 11, __ATOMIC_RELEASE);
+ }
+ 
++// Diagnostic text only. No desktop copies, framebuffer sampling or extra mappings.
++void opd2511_wifi_row(const char *);
++void
++opd2511_wifi_row(const char *line)
++{
++    unsigned expected = 11;
++    if (!line || native_legacy_gop_virtual != opd2511_screen.va ||
++        native_legacy_gop_physical != opd2511_anchor_pa ||
++        !__atomic_compare_exchange_n(&opd2511_screen.state, &expected, 15, false,
++                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
++    struct opd_screen view = {opd2511_screen.va, opd2511_screen.stride, 3};
++    (void)opd_screen_line(&view, 2, line, iso_font);
++    __asm__ volatile("dsb sy" ::: "memory");
++    __atomic_store_n(&opd2511_screen.state, 11, __ATOMIC_RELEASE);
++}
++
+ bool
+ opd2511_idle_start(bool quiet)
+ {

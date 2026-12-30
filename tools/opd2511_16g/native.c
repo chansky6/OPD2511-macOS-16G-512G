@@ -18,6 +18,13 @@ static EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 static UINT64 map[MAP_LIMIT / 8], scratch[16384];
 static EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
 static const CHAR8 arguments[] = XNU_ARGS;
+#ifdef OPD_WIFI_REPORT
+#if !defined(OPD_SPLIT_WIFI) || !defined(OPD_LZMA)
+#error Radio report requires the compact three-pool image
+#endif
+#include "radio_status.h"
+static UINTN failed_phase, range_mask;
+#endif
 #ifdef OPD_RADIO_SURVEY
 #if defined(IO_DMA_PA) || defined(OPD_SPLIT_WIFI)
 #error Survey is passive and must not reserve a radio or audio window
@@ -103,12 +110,19 @@ static BOOLEAN unpack(UINT8 *dst) {
 static BOOLEAN memory(EFI_BOOT_SERVICES *bs, BOOLEAN held, UINTN *key) {
     UINTN size = sizeof(map), stride = 0;
     UINT32 version = 0;
-    BOOLEAN valid = bs->GetMemoryMap(&size, (VOID *)map, key, &stride, &version) == EFI_SUCCESS &&
-           version == EFI_MEMORY_DESCRIPTOR_VERSION &&
+    BOOLEAN have_map = bs->GetMemoryMap(&size, (VOID *)map, key, &stride, &version) == EFI_SUCCESS &&
+           version == EFI_MEMORY_DESCRIPTOR_VERSION;
+    BOOLEAN valid = have_map &&
 #ifdef OPD_GPT_READ
            dma_map_ok(map, size, stride, held) &&
 #endif
            usable_map(map, size, stride, held);
+#ifdef OPD_WIFI_REPORT
+    if (!valid) {
+        failed_phase = have_map ? (held ? 3u : 1u) : 4u;
+        range_mask = have_map ? radio_status(map, size, stride, held) : 0;
+    }
+#endif
 #ifdef OPD_RADIO_SURVEY
     if (valid && !held) survey_map(map, size, stride, runs);
 #endif
@@ -140,6 +154,27 @@ static void mark(UINTN index, BOOLEAN good) {
     if (!index) gop->Blt(gop,&blue,EfiBltVideoFill,0,0,s,2*s,4*s, s/5,0);
     else gop->Blt(gop,good?&green:&red,EfiBltVideoFill,0,0,index*s,2*s+s/4,s-8,s/3,0);
 }
+
+#ifdef OPD_WIFI_REPORT
+// On the stage-three failure path only, after releasing every acquired page.
+// Never map memory to draw. The same GOP already drew the successful stages.
+static VOID report_ranges(UINTN acquired) {
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL red={35,40,245,0}, green={90,210,30,0};
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL yellow={10,215,245,0}, white={245,245,245,0};
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL blue={255,110,20,0}, gray={90,90,90,0};
+    UINTN s=gop->Mode->Info->HorizontalResolution/8;
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL *phase = failed_phase==1 ? &red :
+        failed_phase==3 ? &white : failed_phase==4 ? &blue : &yellow;
+    gop->Blt(gop,phase,EfiBltVideoFill,0,0,s,4*s,s-8,s/3,0);
+    for (UINTN i=0; i<5; ++i) {
+        EFI_GRAPHICS_OUTPUT_BLT_PIXEL *c;
+        if (!failed_phase) c = i<acquired ? &green : i==acquired ? &red : &gray;
+        else if (failed_phase==4) c=&gray;
+        else c = (range_mask & (1u<<i)) ? &green : &red;
+        gop->Blt(gop,c,EfiBltVideoFill,0,0,(i+2)*s,4*s,s-8,s/3,0);
+    }
+}
+#endif
 
 EFI_STATUS EFIAPI XnuMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     if (!image || !st || !st->BootServices) return EFI_UNSUPPORTED;
@@ -271,6 +306,10 @@ reject:
 #endif
     if (held) bs->FreePages(base, KERNEL_HEAD/EFI_PAGE_SIZE);
     mark(stage, FALSE);
+#ifdef OPD_WIFI_REPORT
+    if (stage == 3) report_ranges(!held || base != KERNEL_PA ? 0 :
+                                 !dma_held || dma != DMA_PA ? 1 : 2+pool_count);
+#endif
     bs->Stall(10000000);
     return EFI_SUCCESS;
 }

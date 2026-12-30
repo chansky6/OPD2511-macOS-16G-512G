@@ -1,0 +1,69 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1356,11 +1356,40 @@
+                __atomic_load_n(&opd2511_dock_exits, __ATOMIC_ACQUIRE);
+ }
+ 
++// Session counters are observational. They must not arm the radio or alter login.
++extern volatile uint64_t native_ram_block_resident_bytes, native_ram_block_failures;
++static unsigned opd_setup[2], opd_sysui[2], opd_control[2];
++static void
++opd_session_note(const char *name, bool start)
++{
++    unsigned *pair = NULL;
++    if (!strcmp(name, "Setup Assistant")) pair = opd_setup;
++    else if (!strcmp(name, "SystemUIServer")) pair = opd_sysui;
++    else if (!strcmp(name, "ControlCenter")) pair = opd_control;
++    if (pair) __atomic_fetch_add(&pair[start ? 0 : 1], 1u, __ATOMIC_RELAXED);
++}
++
++static void
++opd_session_line(char *line, unsigned size)
++{
++    // MB includes the immutable Data seed. E counts failed RAM block requests.
++#define OPD_READ(v) ((unsigned)__atomic_load_n(&(v), __ATOMIC_RELAXED))
++    snprintf(line, size, "LOGIN %u/%u SET %u/%u UI %u/%u CC %u/%u MB %u E %u",
++        OPD_READ(opd2511_login), OPD_READ(opd2511_login_exits),
++        OPD_READ(opd_setup[0]), OPD_READ(opd_setup[1]),
++        OPD_READ(opd_sysui[0]), OPD_READ(opd_sysui[1]),
++        OPD_READ(opd_control[0]), OPD_READ(opd_control[1]),
++        (unsigned)(__atomic_load_n(&native_ram_block_resident_bytes, __ATOMIC_RELAXED) >> 20),
++        OPD_READ(native_ram_block_failures));
++#undef OPD_READ
++}
++
+ void opd2511_gui_proc(const char *, bool, unsigned);
+ 
+ void
+ opd2511_gui_proc(const char *name, bool start, unsigned status)
+ {
++    opd_session_note(name, start);
+     if (!strcmp(name, "WindowServer")) {
+         if (start) __atomic_fetch_add(&opd2511_ws, 1, __ATOMIC_RELAXED);
+         else {
+@@ -1454,11 +1483,10 @@
+         snprintf(lines[1], sizeof(lines[1]), "RAW %u HID %u WAIT %u TIMEOUT %u",
+             (unsigned)native_touch_seq/2, (unsigned)native_touch_hid_reports,
+             (unsigned)native_gop_wait_stats[0], (unsigned)native_legacy_swap_timeouts);
+-        snprintf(lines[2], sizeof(lines[2]), "SWAP %u GPU %u RET %u PENDING %u",
++        snprintf(lines[2], sizeof(lines[2]), "SWAP %u GPU %u RET %u P%u R%u W%u",
+             native_legacy_swap_accepted_count, (unsigned)done, native_legacy_retirement_calls,
+-            (unsigned)opd_gpu_waiting);
+-        snprintf(lines[3], sizeof(lines[3]), "REJECT %u WHY %u PANEL %u LEVEL %u",
+-            native_legacy_swap_rejected_count, native_legacy_rej_reason, opd_panel_stage, opd_panel_level);
++            (unsigned)opd_gpu_waiting, native_legacy_swap_rejected_count, native_legacy_rej_reason);
++        opd_session_line(lines[3], sizeof(lines[3]));
+         char wm[29] = {};
+         if (PE_parse_boot_arg_str("wm", wm, sizeof(wm)))
+             snprintf(lines[4], sizeof(lines[4]), "RAM %.4s+%.3s %.4s+%.3s %.4s+%.3s %.4s+%.3s",
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -227,7 +227,7 @@
+         !__atomic_compare_exchange_n(&opd2511_screen.state, &expected, 15, false,
+                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+     struct opd_screen view = {opd2511_screen.va, opd2511_screen.stride, 3};
+-    (void)opd_screen_line(&view, 2, line, iso_font);
++    (void)opd_screen_line(&view, 4, line, iso_font);
+     __asm__ volatile("dsb sy" ::: "memory");
+     __atomic_store_n(&opd2511_screen.state, 11, __ATOMIC_RELEASE);
+ }

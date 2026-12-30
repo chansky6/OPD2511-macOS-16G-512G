@@ -85,6 +85,7 @@ class EfiTests(unittest.TestCase):
 #define OPD_GPT_READ 1
 #define OPD_SPLIT_WIFI 1
 #include "native_guard.h"
+#include "radio_status.h"
 EFI_MEMORY_DESCRIPTOR map[5];
 unsigned allocated, fail;
 EFI_STATUS EFIAPI reserve(EFI_ALLOCATE_TYPE how, EFI_MEMORY_TYPE ty, UINTN n, EFI_PHYSICAL_ADDRESS *pa) {
@@ -101,6 +102,25 @@ EFI_STATUS EFIAPI release(EFI_PHYSICAL_ADDRESS pa, UINTN n) {
 }
 #define VALID(held) dma_map_ok(map,sizeof(map),sizeof(map[0]),held)
 int main(void) {
+    // A different loader footprint can consume just the tail of any one pool.
+    // Diagnose all five ranges and still reject the full transfer.
+    EFI_MEMORY_DESCRIPTOR probe[5] = {
+        {.Type=7,.PhysicalStart=KERNEL_PA,.NumberOfPages=KERNEL_WINDOW/EFI_PAGE_SIZE},
+        {.Type=7,.PhysicalStart=DMA_PA,.NumberOfPages=DMA_BYTES/EFI_PAGE_SIZE}
+    };
+    for(unsigned i=0;i<3;i++)probe[i+2]=(EFI_MEMORY_DESCRIPTOR){.Type=7,
+        .PhysicalStart=opd_wifi[i].pa,.NumberOfPages=opd_wifi[i].bytes/EFI_PAGE_SIZE};
+    #define RESULT radio_status(probe, sizeof(probe), sizeof(probe[0]), FALSE)
+    assert(RESULT==31);
+    for(unsigned i=0;i<5;++i) {
+        --probe[i].NumberOfPages;
+        assert(RESULT==(31u^(1u<<i)));
+        assert(i==0 ? !usable_map(probe,sizeof(probe),sizeof(probe[0]),FALSE) :
+                      !dma_map_ok(probe,sizeof(probe),sizeof(probe[0]),FALSE));
+        ++probe[i].NumberOfPages;
+    }
+    assert(!radio_status(NULL, sizeof(probe), sizeof(probe[0]), FALSE));
+    assert(!radio_status(probe, sizeof(probe), sizeof(probe[0]), TRUE));
     EFI_BOOT_SERVICES bs={.AllocatePages=reserve,.FreePages=release};
     for(unsigned i=0;i<3;i++)map[i]=(EFI_MEMORY_DESCRIPTOR){.Type=7,.PhysicalStart=opd_wifi[i].pa,
         .NumberOfPages=opd_wifi[i].bytes/EFI_PAGE_SIZE};
@@ -134,6 +154,63 @@ int main(void) {
 }
 """)
             subprocess.run([out/"test"],check=True)
+
+
+    def test_staged_radio_needs_an_interactive_desktop_and_explicit_release(self):
+        from test_controls import BASE, WIFI, fixture
+        if not (BASE/WIFI).is_file():
+            self.skipTest("needs the pinned wireless source")
+        from prepare import ROOT
+        import subprocess, tempfile
+        from pathlib import Path
+        source = fixture(WIFI, "radio-ready.patch")
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d)/"package/wifi/IcelandWifiRuntime.cpp"
+            file.parent.mkdir(parents=True)
+            file.write_text(source)
+            for patch in ("pool-status.patch", "radio-trigger.patch"):
+                subprocess.run(["git", "apply", "--include=package/wifi/IcelandWifiRuntime.cpp",
+                                ROOT/"patches/opd2511-16g"/patch], cwd=d, check=True)
+            src = file.read_text()
+        gate = src[src.index("static bool opdArmWifi("):src.index('    iceland_power_log("iceland-wifi: PCIe0 bring-up')]
+        run_cpp(self, r"""
+#include <cassert>
+#include <cstdint>
+#include "OpdInteractive.h"
+using wait_result_t = int;
+int native_gpu_addon_stage=5, native_gpu_addon_failed=0, native_gpu_addon_error=0, sheng_ethernet_state=1;
+unsigned native_touch_count, native_touch_seq, native_touch_hid_reports, native_wifi_stats[29];
+uint64_t native_gop_gpu_completions, native_gop_gpu_failures, native_gop_gpu_abandoned;
+unsigned ticks, scenario, power;
+void IOSleep(unsigned ms) {
+    if (ms!=500) return;
+    ++ticks;
+    if (scenario!=1) ++native_gop_gpu_completions;
+    native_touch_count = ticks>=16 && ticks<22 ? 2 : 0;
+    ++native_touch_hid_reports;
+    if (scenario==2 && ticks==21) sheng_ethernet_state=-1;
+    if (scenario==3 && ticks==22) native_gpu_addon_failed=1;
+    if (scenario==4 && ticks==21) native_gop_gpu_failures=1;
+    if (scenario==5) native_touch_count=0;
+    if (scenario==6) native_touch_seq=1;
+}
+bool opd2511_panel_desktop(){return ticks>=3 && scenario!=7;}
+void *current_thread(){return nullptr;}
+void thread_terminate(void *){}
+void iceland_power_log(const char *,...){}
+""" + gate + r"""
+    assert(mode==3 && ticks>=22 && !native_touch_count); ++power;
+}
+int main(){
+    for(scenario=1;scenario<=8;scenario++){
+        ticks=power=native_touch_count=native_touch_seq=native_gpu_addon_failed=0;
+        native_gop_gpu_completions=native_gop_gpu_failures=0;
+        sheng_ethernet_state=1;
+        wifiWorker((void*)3,0);
+        assert(power==(scenario==8 ? 1u : 0u));
+    }
+}
+""")
 
 
 class ArenaTests(unittest.TestCase):
@@ -212,6 +289,13 @@ int main(){
         flags = board_io.profile("io-pools")
         self.assertFalse(flags["backlight"] or flags["sound"])
         self.assertTrue(flags["wifi"] and flags["timed_lock"] and flags["queue_diagnostics"])
+        self.assertEqual(system_ro.performance_args(base, "io-fit"), line)
+        self.assertEqual(board_io.kernel_sha("io-fit"), board_io.POOL_KERNEL)
+        self.assertEqual(board_io.profile("io-fit"), flags)
+        self.assertEqual(board_io.dma("io-fit"), board_io.dma("io-pools"))
+        self.assertEqual(system_ro.QUEUE_DIRS["io-fit"], system_ro.POOLS)
+        self.assertEqual(board_io.compression("io-fit"), "lzma")
+        self.assertEqual(board_io.compression("io-pools"), "efi")
 
     def test_mapped_kernel_must_have_matching_ranges_msi_and_empty_owners(self):
         import radio_memory as radio

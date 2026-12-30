@@ -40,7 +40,10 @@ INTERACTIVE = storage_read.OUT / "system-interactive"
 TRACE = storage_read.OUT / "system-trace"
 POOLS = storage_read.OUT / "system-pools"
 CANCEL = storage_read.OUT / "system-cancel"
-QUEUE_DIRS = {"io-trace": TRACE, "io-guard": CANCEL, "io-pools": POOLS}
+STAGED = storage_read.OUT / "system-staged"
+QUEUE_DIRS = {"io-trace": TRACE, "io-guard": CANCEL, "io-pools": POOLS,
+              "io-fit": POOLS, "io-stage": STAGED, "io-session": storage_read.OUT / "system-session",
+              "io-peach": storage_read.OUT / "system-peach"}
 TOUCH_MODES = ("touch", "touch-debug", *GPU_MODES)
 PERFORMANCE_MODES = ("smp", "gpu", *TOUCH_MODES)
 DISPLAY_ARGS = (
@@ -216,8 +219,10 @@ def packed_gpt(target):
 
 
 def verify(binary, *, monitor=False, idle=False, performance=False, interactive=False, trace_queue=False,
-           pools=False, cancel_guard=False):
-    require(not cancel_guard or (trace_queue and not pools), "guarded queue needs the panel-only build")
+           pools=False, cancel_guard=False, session_status=False, peach_radio=False):
+    require(not peach_radio or session_status, "Peach requires session status")
+    require(not session_status or (pools and cancel_guard), "session status requires staged radio")
+    require(not cancel_guard or trace_queue, "guarded queue requires retries")
     require(not pools or trace_queue, "split DMA needs queue counters")
     require(not trace_queue or interactive, "queue diagnostics require the survey kernel")
     if interactive:
@@ -225,7 +230,9 @@ def verify(binary, *, monitor=False, idle=False, performance=False, interactive=
         if cancel_guard:
             expected = board_io.CANCEL_KERNEL
         if pools:
-            expected = board_io.POOL_KERNEL
+            expected = board_io.STAGE_KERNEL if cancel_guard else board_io.POOL_KERNEL
+            if session_status:
+                expected = board_io.PEACH_KERNEL if peach_radio else board_io.SESSION_KERNEL
         require(performance and build.digest(binary) == expected,
                 "unverified survey kernel")
     profile = build.verify_kernel(binary, gpt_reader=True, readonly_root=True)
@@ -313,9 +320,10 @@ def pack(*, adreno=False, monitor=False, extended=False, idle=False, session=Fal
         board_firmware.check_kernel(base / storage_read.RELATIVE_KERNEL, board_mode)
     kernel = base / storage_read.RELATIVE_KERNEL
     verify(kernel, monitor=monitor, idle=panel, performance=bool(mode),
-           interactive=mode in (*board_io.INTERACTIVE_MODES, "io-pools"),
-           trace_queue=mode in board_io.QUEUE_MODES, pools=mode == "io-pools",
-           cancel_guard=mode == "io-guard")
+           interactive=mode in (*board_io.INTERACTIVE_MODES, *board_io.SPLIT_RADIO),
+           trace_queue=mode in board_io.QUEUE_MODES, pools=mode in board_io.SPLIT_RADIO,
+           cancel_guard=mode in board_io.CANCEL_MODES, session_status=mode in board_io.SESSION_RADIO,
+           peach_radio=mode == "io-peach")
     touch = check_touch(kernel) if mode in TOUCH_MODES else None
     controls = board_io.inputs(kernel, mode) if mode in board_io.MODES else None
     if mode == "touch-debug":
@@ -323,7 +331,7 @@ def pack(*, adreno=False, monitor=False, extended=False, idle=False, session=Fal
     if mode in GPU_MODES:
         import gpu_only
         gpu_only.verify(base, kernel, paced=mode in PACED_MODES, retry=mode in board_io.QUEUE_MODES,
-                        cancel_guard=mode == "io-guard")
+                        cancel_guard=mode in board_io.CANCEL_MODES)
     if adreno and monitor:
         require(gmu_abi.exercise(base) == b"BRK", "Adreno GMU callback failed")
     sha = build.digest(kernel)
@@ -362,7 +370,7 @@ def pack(*, adreno=False, monitor=False, extended=False, idle=False, session=Fal
         from unixnu import ramdisk
         plain, packed, restored = (tmp / name for name in ("stream","packed","restored"))
         plain.write_bytes(stream)
-        if mode == "io-audio":
+        if board_io.compression(mode) == "lzma":
             import lzma
             raw = lzma.compress(stream, format=lzma.FORMAT_ALONE, preset=6)
             packed.write_bytes(raw[:5]+struct.pack("<Q", len(stream))+raw[13:])
@@ -454,14 +462,21 @@ if __name__ == "__main__":
     parser.add_argument("--trace-queue", action="store_true", help="retry pending GPU offers and show idle counters")
     parser.add_argument("--cancel-guard", action="store_true", help="clear the GPU wait flag on primary display cancellation")
     parser.add_argument("--pools", action="store_true", help="three separately reserved Wi-Fi DMA pools")
+    parser.add_argument("--staged-radio", action="store_true", help="defer Wi-Fi until a desktop gesture, enable status on demand")
+    parser.add_argument("--session-status", action="store_true", help="staged radio with login and Data counters")
+    parser.add_argument("--peach", action="store_true", help="gesture-gated WCN7860 hw2.0 and QDSS configuration")
     args = parser.parse_args()
     board_flags = (args.board, args.late_panel, args.controls, args.interactive,
-                   args.trace_queue, args.cancel_guard, args.pools)
+                   args.trace_queue, args.cancel_guard, args.pools, args.staged_radio, args.session_status, args.peach)
     peripherals = any(board_flags)
     if args.input_monitor or args.gpu_only or args.gpu_paced or peripherals:
         choices = (args.performance, args.input_monitor, args.gpu_only, args.gpu_paced, *board_flags)
         if args.action not in ("build", "verify") or sum(choices) != 1:
             parser.error("select only one kernel for build or verify")
+        args.session_status |= args.peach
+        args.staged_radio |= args.session_status
+        args.pools |= args.staged_radio
+        args.cancel_guard |= args.staged_radio
         args.trace_queue |= args.pools or args.cancel_guard
         args.interactive |= args.trace_queue
         args.performance = True
@@ -500,7 +515,9 @@ if __name__ == "__main__":
             if args.interactive:
                 panel_mode = "io-trace" if args.trace_queue else "io-ready"
                 if args.pools:
-                    panel_mode = "io-pools"
+                    panel_mode = "io-stage" if args.staged_radio else "io-pools"
+                    if args.session_status:
+                        panel_mode = "io-peach" if args.peach else "io-session"
                 elif args.cancel_guard:
                     panel_mode = "io-guard"
                 base = QUEUE_DIRS.get(panel_mode, INTERACTIVE)
@@ -510,7 +527,8 @@ if __name__ == "__main__":
                             gpu_paced=args.gpu_paced, peripherals=peripherals,
                             late_panel=args.late_panel or args.controls or args.interactive,
                             controls=args.controls or args.interactive, interactive=args.interactive,
-                            trace_queue=args.trace_queue, pools=args.pools, cancel_guard=args.cancel_guard)
+                            trace_queue=args.trace_queue, pools=args.pools, cancel_guard=args.cancel_guard,
+                            session_status=args.session_status, peach_radio=args.peach)
     if peripherals:
         import board_firmware
         mode = "io-light" if args.controls else "io-late" if args.late_panel else "io-lock"
@@ -529,7 +547,8 @@ if __name__ == "__main__":
     print(json.dumps(verify(base / storage_read.RELATIVE_KERNEL, monitor=args.monitor,
                             idle=args.idle or args.session, performance=args.performance,
                             interactive=args.interactive, trace_queue=args.trace_queue, pools=args.pools,
-                            cancel_guard=args.cancel_guard), indent=2))
+                            cancel_guard=args.cancel_guard, session_status=args.session_status,
+                            peach_radio=args.peach), indent=2))
     if args.action in ("pack", "pack-adreno"):
         print(json.dumps(pack(adreno=args.action == "pack-adreno", monitor=args.monitor,
                               extended=args.extended, idle=args.idle, session=args.session), indent=2))

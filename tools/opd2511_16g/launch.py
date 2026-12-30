@@ -36,10 +36,17 @@ INTERACTIVE_BASE = BOARD_BASE.with_name("system-interactive")
 TRACE_BASE = BOARD_BASE.with_name("system-trace")
 CANCEL_BASE = BOARD_BASE.with_name("system-cancel")
 POOL_BASE = BOARD_BASE.with_name("system-pools")
+STAGE_BASE = BOARD_BASE.with_name("system-staged")
+SESSION_BASE = BOARD_BASE.with_name("system-session")
+PEACH_BASE = BOARD_BASE.with_name("system-peach")
 PACED_KERNEL = "2b70cd9fc9079ce38dc28ef65edbff03486a47fb55d959db7abef8f85871fdc7"
 GPU_ONLY_KERNEL = "396775010515c832f68c728bf2fb3f277c844ee94f8aa98a555fdd5850afb5dc"
 INPUT_KERNEL = "fe7156e4519fc0b6161006e9200cdf1d06e61d8b8d25bb479eae54b46bd23ae1"
 PERF_SHA = {
+    "io-peach": "a0431cc17b97073cd118aecf0acd6ab1a77daeed89f868ab92eb126c723ef0d4",
+    "io-session": "ba2cd941bde4bffefea3bf115767fbc2978322161e910b934c1b44cca5f990cc",
+    "io-stage": "f4bbfed13ddb44b43797e6c77b74da4b6ab2409d0cbaba550984801a293faef7",
+    "io-fit": "627075a80736cb108746dbc825d24a3b004262b2dfd8b6226ce3d2bfd74924d2",
     "io-guard": "32581cd781f931e2d086d68142a8db4bdfea2e85ae736879deea501f86358d85",
     "io-pools": "ffbef5ee661a9fd425126442cd8141a85fab08fd38c8a8e81f6956f5e8bfa491",
     "io-ready": "1f6999ac55daaeb9672256c3bf2575be544a6034ad2929b892d95f9552a1d2fe",
@@ -167,7 +174,9 @@ def profile(adreno, extended, idle=False, session=False, performance=None):
                 **dict.fromkeys(board_io.CONTROL_MODES, CONTROL_BASE),
                 **dict.fromkeys(board_io.INTERACTIVE_MODES, INTERACTIVE_BASE),
                 "io-trace": TRACE_BASE, "io-guard": CANCEL_BASE,
-                "io-pools": POOL_BASE}.get(performance, PERF_BASE)
+                "io-pools": POOL_BASE, "io-fit": POOL_BASE,
+                "io-stage": STAGE_BASE, "io-session": SESSION_BASE,
+                "io-peach": PEACH_BASE}.get(performance, PERF_BASE)
         return base / performance, PERF_SHA[performance], 900
     if session:
         require(adreno and not (extended or idle), "pick the 900-second Adreno session alone")
@@ -196,7 +205,7 @@ def check_package(report, *, adreno=False, extended=False, idle=False, session=F
     if performance in board_io.BOARD_MODES:
         require("board_dma" in report and report["board_dma"] == board_io.dma(performance)
                 and report.get("dma") == "0xc5000000"
-                and report.get("compression") == ("lzma" if performance == "io-audio" else "efi"),
+                and report.get("compression") == board_io.compression(performance),
                 "wrong peripheral DMA or compression")
     else:
         require("board_dma" not in report and "compression" not in report, "unexpected board payload")
@@ -266,8 +275,8 @@ def validate(*, adreno=False, extended=False, idle=False, session=False, perform
 
 def boot(*, adreno=False, extended=False, idle=False, session=False, performance=None):
     if performance in board_io.RADIO_MODES:
-        require(performance == "io-pools",
-                "Wi-Fi window absent from the OPD2511 EFI map; offline verification only")
+        require(performance == "io-peach",
+                "Wi-Fi EFI rejection, early restart or missing WCN7860 support; offline verification only")
         from radio_memory import check_local
         check_local()
     n = validate(adreno=adreno, extended=extended, idle=idle, session=session, performance=performance)

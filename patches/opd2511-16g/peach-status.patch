@@ -1,0 +1,24 @@
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -247,6 +247,13 @@
+         iceland_power_log("iceland-wifi: fw loaded '%s' (%zu B)\n", base, slot->size);
+     }
+     if (!slot->data) return -1;
++    // Successful reads only. Never export firmware, scan results or hardware addresses.
++    static const char *const files[] = {
++        "amss.bin", "regdb.bin", "board.bin", "m3.bin", "aux_ucode.bin", "qdss.cfg"
++    };
++    for (unsigned i=0; i<6; ++i)
++        if (!strcmp(files[i], base))
++            __atomic_fetch_or(&native_wifi_stats[23], 1u<<i, __ATOMIC_RELEASE);
+     *data = slot->data;
+     *size = slot->size;
+     return 0;
+@@ -486,6 +493,7 @@
+     nw_wifi_irq_mode(0);
+     native_wifi_stats[19] = 12u;
+     const int startRc = nw_wifi_start(&plat, &board);
++    native_wifi_stats[20] = (uint32_t)nw_wifi_stats.stage;
+     nw_wifi_irq_mode(gMsiAttached ? 1 : 0);
+     if (gMsiAttached) nw_wifi_irq_pending(0xffffu);
+     iceland_power_log("iceland-wifi: Phase 2 nw_wifi_start rc=%d msiRc=%d(spi=%u) stage=%u lastErr=%d msi=%u\n",

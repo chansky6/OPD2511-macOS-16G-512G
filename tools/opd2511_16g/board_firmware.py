@@ -350,14 +350,31 @@ def check_kernel(kernel, mode):
             b"_native_touch_hid_reports", b"_native_touch_ys", b"RAM %.4s+%.3s")),
             "missing interactive brightness controls or survey")
     if mode in board_io.QUEUE_MODES:
+        row = b"LOGIN %u/%u SET %u/%u" if mode in board_io.SESSION_RADIO else b"PANEL %u LEVEL %u"
         require(all(s in data for s in (b"_opd_offer_guard", b"_opd2511_queue_poll",
-                    b"_opd2511_queue_box", b"ALIVE %u WIN", b"PANEL %u LEVEL %u")),
+                    b"_opd2511_queue_box", b"ALIVE %u WIN", row)),
                 "missing queue observation")
-    if mode == "io-pools":
+    if mode in board_io.SPLIT_RADIO:
         import radio_memory
         radio_memory.check_local()
-        require(b"OPD2511 three DMA pools ready" in data and b"WIFI %x PAGES %u MISS" in data,
+        message = b"WIFI %s%s F%u E%d" if mode in board_io.MANUAL_RADIO else b"WIFI %x PAGES %u MISS"
+        require(b"OPD2511 three DMA pools ready" in data and message in data,
                 "missing disjoint radio buffers or progress counters")
+        if mode == "io-peach":
+            import native
+            import peach
+            mapped, _ = native.map_kernel(data, wake=True, system=True)
+            peach.check_kernel(kernel, mapped, native.VA)
+            require(b"B%u D%x" in data and len(load(records(), "wifi-fw/qdss_trace_config_v2.cfg")) == 6245,
+                    "wrong WCN7860 firmware status or configuration")
+        if mode in board_io.SESSION_RADIO:
+            require(all(s in data for s in (b"Setup Assistant", b"SystemUIServer", b"ControlCenter",
+                    b"_native_ram_block_failures", b"_native_ram_block_resident_bytes", b"RET %u P%u R%u W%u")),
+                    "missing login or Data counters")
+        if mode in board_io.MANUAL_RADIO:
+            require(all(s in data for s in (b"or no gesture", b"_opd2511_wifi_preview",
+                    b"_opd2511_wifi_tick", b"_opd2511_wifi_row", b"_native_touch_count")),
+                    "missing gesture-gated radio or live counters")
         return
     if board_io.dma(mode) is None:
         return

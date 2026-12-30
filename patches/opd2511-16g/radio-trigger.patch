@@ -1,0 +1,217 @@
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -23,6 +23,7 @@
+ #include <string.h>
+ 
+ #include "IcelandPciePhyTable.h"
++#include "../power/OpdInteractive.h"
+ #include "../common/IcelandSmmuBypass.h"
+ #include "nw_abi.h"
+ #include "nw_control_endpoint.h"
+@@ -42,6 +43,9 @@
+ extern volatile int native_gpu_addon_failed, native_gpu_addon_error, sheng_ethernet_state;
+ 
+ volatile uint32_t native_wifi_stats[29] = {};
++extern volatile uint32_t native_touch_count, native_touch_hid_reports, native_touch_seq;
++extern volatile uint64_t native_gop_gpu_completions, native_gop_gpu_failures, native_gop_gpu_abandoned;
++bool opd2511_panel_desktop(void);
+ void iceland_wifi_probe(void);
+ void iceland_wifi_pcie_quiesce(void);
+ int iceland_peach_cold_reset_retrain(void);
+@@ -342,29 +346,51 @@
+     return 0;
+ }
+ 
++// Do not touch the WCN, PCIe or DMA controllers while the desktop starts.
++// Slot 19 retains the last step even after the generic error marker is set.
++static bool opdArmWifi() {
++    OpdGesture gate{};
++    for (unsigned poll=0; poll<1440; ++poll) {
++        IOSleep(500);
++        const int net = __atomic_load_n(&sheng_ethernet_state, __ATOMIC_ACQUIRE);
++        if (net < 0) {
++            native_wifi_stats[19] = 2;
++            native_wifi_stats[21] = (uint32_t)net;
++            return false;
++        }
++        if (__atomic_load_n(&native_gpu_addon_failed, __ATOMIC_ACQUIRE) ||
++            __atomic_load_n(&native_gpu_addon_error, __ATOMIC_ACQUIRE)) {
++            native_wifi_stats[19] = 1;
++            native_wifi_stats[21] = (uint32_t)native_gpu_addon_error;
++            return false;
++        }
++        const bool files = __atomic_load_n(&native_gpu_addon_stage, __ATOMIC_ACQUIRE)==5;
++        const bool live = files && net==1 && opd2511_panel_desktop();
++        const uint32_t seq = __atomic_load_n(&native_touch_seq, __ATOMIC_ACQUIRE);
++        unsigned count = __atomic_load_n(&native_touch_count, __ATOMIC_RELAXED);
++        __atomic_thread_fence(__ATOMIC_ACQUIRE);
++        if ((seq & 1u) || seq!=__atomic_load_n(&native_touch_seq, __ATOMIC_RELAXED))
++            count=4;
++        native_wifi_stats[19] = !files ? 1u : net!=1 ? 2u : live ? 4u : 3u;
++        if (gate.ready(live, __atomic_load_n(&native_gop_gpu_completions, __ATOMIC_ACQUIRE),
++                       native_gop_gpu_failures || native_gop_gpu_abandoned, count,
++                       __atomic_load_n(&native_touch_hid_reports, __ATOMIC_ACQUIRE))) return true;
++    }
++    return false;
++}
++
+ void wifiWorker(void *arg, wait_result_t) {
+-    // Stage 1 only starts the plugin lookup. Never power up with a partial
+-    // overlay, or before the controller that carries the radio has registered.
+-    bool ready = false;
+-    for (unsigned poll = 0; poll < 3600; ++poll) {
+-        const int stage = __atomic_load_n(&native_gpu_addon_stage, __ATOMIC_ACQUIRE);
+-        const int net = __atomic_load_n(&sheng_ethernet_state, __ATOMIC_ACQUIRE);
+-        if (net < 0 || __atomic_load_n(&native_gpu_addon_failed, __ATOMIC_ACQUIRE) ||
+-            __atomic_load_n(&native_gpu_addon_error, __ATOMIC_ACQUIRE)) break;
+-        if (stage == 5 && net == 1) { ready = true; break; }
+-        IOSleep(100);
+-    }
+-    if (!ready) {
+-        iceland_power_log("iceland-wifi: incomplete addon or network service unavailable\n");
+-        __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+-        thread_terminate(current_thread());
+-        return;
+-    }
+     const unsigned mode = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg));
+-    IOSleep(2800);
++    if (mode!=3 || !opdArmWifi()) {
++        iceland_power_log("iceland-wifi: incomplete addon or network service unavailable, or no gesture\n");
++        __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
++        thread_terminate(current_thread());
++        return;
++    }
+     iceland_power_log("iceland-wifi: PCIe0 bring-up start (mode=%u)\n", mode);
+     native_wifi_stats[0] = 1u;
+ 
++    native_wifi_stats[19] = 5u;
+     if (!wifiPowerMapRegs()) {
+         iceland_power_log("iceland-wifi: register map failed\n");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+@@ -372,6 +398,7 @@
+         return;
+     }
+ 
++    native_wifi_stats[19] = 6u;
+     if (!wifiWcnPowerUp() || !wifiPciePowerClocksUp()) {
+         wifiPcieQuiesceInternal("power-fail");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+@@ -380,6 +407,7 @@
+     }
+     native_wifi_stats[0] = 10u;
+ 
++    native_wifi_stats[19] = 7u;
+     if (!wifiPcieBringUp()) {
+         wifiPcieQuiesceInternal("pcie-fail");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+@@ -388,6 +416,7 @@
+     }
+     __atomic_store_n(&native_wifi_stats[0], 17u, __ATOMIC_RELEASE);
+ 
++    native_wifi_stats[19] = 8u;
+     if (!wifiSmmuMap()) {
+         wifiPcieQuiesceInternal("smmu-fail");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+@@ -409,6 +438,7 @@
+ 
+     IOSleep(500);
+ 
++    native_wifi_stats[19] = 9u;
+     if (!wifiArenaInit() || !wifiPcieFindEpCaps()) {
+         iceland_power_log("iceland-wifi: Phase 2 DMA arena or PCIe/MSI caps failed\n");
+         wifiPcieQuiesceInternal("phase2-init-fail");
+@@ -428,10 +458,12 @@
+     };
+     nw_wifi_set_platform(&plat);
+     nw_wifi_set_events(&ev);
++    native_wifi_stats[19] = 10u;
+     const int ctlRc = wifiControlStart();
+     iceland_power_log("iceland-wifi: Phase 2 control transport rc=%d\n", ctlRc);
+ 
+     if (ctlRc != 0) {
++        native_wifi_stats[21] = (uint32_t)ctlRc;
+         wifiPcieQuiesceInternal("control-unavailable");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+         thread_terminate(current_thread());
+@@ -449,8 +481,10 @@
+     board.map_phys = nullptr;
+     board.diagnostics = 0;
+ 
++    native_wifi_stats[19] = 11u;
+     const int msiRc = wifiMsiAttach();
+     nw_wifi_irq_mode(0);
++    native_wifi_stats[19] = 12u;
+     const int startRc = nw_wifi_start(&plat, &board);
+     nw_wifi_irq_mode(gMsiAttached ? 1 : 0);
+     if (gMsiAttached) nw_wifi_irq_pending(0xffffu);
+@@ -458,12 +492,14 @@
+                       startRc, msiRc, kMsiSpi, nw_wifi_stats.stage, nw_wifi_stats.last_err,
+                       static_cast<unsigned>(gMsiCount));
+     if (startRc != 0) {
++        native_wifi_stats[21] = (uint32_t)startRc;
+         wifiPcieQuiesceInternal("wireless-start");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+         thread_terminate(current_thread());
+         return;
+     }
+ 
++    native_wifi_stats[19] = 13u;
+     bool radioUp = false;
+     bool scanRequested = false;
+     bool scanReported = false;
+@@ -484,7 +520,9 @@
+             nw_wifi_power(1);
+             if (mode >= 3u) {
+                 iceland_power_log("iceland-wifi: Phase 3 attaching en0 data plane (IcelandWifiNet)\n");
++                native_wifi_stats[19] = 14u;
+                 sheng_wifi_net_start(st.mac);
++                native_wifi_stats[19] = 15u;
+             }
+             if (opd2513_ufs_heartbeat_flush) opd2513_ufs_heartbeat_flush(mode >= 3u ? "wifi-phase3-en0" : "wifi-phase2-mission");
+         }
+@@ -538,6 +576,9 @@
+             nw_control_stats cs{};
+             nw_wifi_control_stats_get(&cs);
+             struct nw_wifi_status st = {};
++            native_wifi_stats[20] = (uint32_t)nw_wifi_stats.stage;
++            native_wifi_stats[21] = (uint32_t)nw_wifi_stats.last_err;
++            native_wifi_stats[22] = cs.active_session != 0;
+             nw_wifi_status_get(&st);
+             iceland_power_log("iceland-wifi: status t=%llus stage=%u scans=%u bss=%d sta=(st=%u res=%d f=%u rssi=%d) err=%d msi=%u ctl=%llu\n",
+                               static_cast<unsigned long long>(now / 1000ULL),
+--- a/package/IcelandSourceStorage.cpp
++++ b/package/IcelandSourceStorage.cpp
+@@ -102,6 +102,7 @@
+ extern volatile uint64_t native_gop_wait_stats[7];
+ extern volatile uint32_t native_legacy_swap_accepted_count, native_legacy_swap_rejected_count;
+ extern void opd2511_queue_poll(unsigned);
++extern void opd2511_wifi_tick(void);
+ extern void opd2511_gpu_stop_screen(const char *, const char *);
+ extern volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions;
+ extern volatile uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
+@@ -111,6 +112,7 @@
+ {
+     g_hb_ticks++;
+     uint32_t elapsed = g_hb_ticks;
++    if (g_auto_reboot_secs) opd2511_wifi_tick();
+     if (g_auto_reboot_secs && elapsed % 5u == 0) opd2511_queue_poll(elapsed);
+ 
+     // Only flush UFS every 5s and strictly while holding g_ufs_io_lock so we never
+--- a/package/IcelandLegacyDisplayProbe.cpp
++++ b/package/IcelandLegacyDisplayProbe.cpp
+@@ -377,6 +377,7 @@
+ // Serialize the brief offer transition against the optional status box.
+ // After a successful offer, the counters protect the GPU until completion.
+ unsigned opd_offer_guard = 0;
++extern "C" void opd2511_wifi_preview(void);
+ bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t stride, uint32_t width, uint32_t height, uint32_t format) {
+     if (__atomic_exchange_n(&opd_offer_guard, 1u, __ATOMIC_ACQUIRE)) return false;
+     bool ok = gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter, display, memory, stride, width, height, format);
+@@ -404,6 +405,7 @@
+     native_legacy_presented_generation = presented;
+     native_legacy_retired_frames = frames;
+     native_legacy_retirement_calls = native_legacy_retirement_calls + 1;
++    opd2511_wifi_preview();
+ }
+ 
+ void native_legacy_registration_observed(IOService *display) {

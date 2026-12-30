@@ -37,7 +37,8 @@ def stage(kernel, folder, *, system=False, boot_cpu_only=False, gpu_convert=Fals
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         work = Path(tmp)
         board = prepare.stage_board(build.INPUTS, work)
-        if board_mode == "io-pools":
+        import board_io
+        if board_mode in board_io.SPLIT_RADIO:
             import radio_memory
             radio_memory.check_local()
             config = work/"iceland/board.toml"
@@ -68,7 +69,6 @@ def stage(kernel, folder, *, system=False, boot_cpu_only=False, gpu_convert=Fals
             require(set(overlay) == {"TrustCache", "GpuAddon"}, "unexpected GPU override")
         if board_mode:
             import board_firmware
-            import board_io
             require(board_mode in board_io.BOARD_MODES and gpu_cached and build.digest(kernel) == board_io.kernel_sha(board_mode),
                     "wrong board runtime")
             if board_mode in board_io.RADIO_MODES:

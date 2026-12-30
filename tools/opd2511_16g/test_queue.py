@@ -124,6 +124,99 @@ int main(){
 
 
 class CounterTests(unittest.TestCase):
+    def test_session_preview_leaves_swap_counters_intact(self):
+        from prepare import ROOT
+        folder = ROOT/"patches/opd2511-16g"
+        patch = folder/"session-status.patch"
+        src = (patch if patch.exists() else folder/"radio-hud.patch").read_text()
+        body = "\n".join(row[1:] for row in src.splitlines() if row.startswith(("+", " ")))
+        call = next(line for line in body.splitlines() if "opd_screen_line(&view," in line)
+        run_cpp(self, r"""
+#include <cassert>
+#include <cstring>
+const char *rows[5] = {"ALIVE","RAW","SWAP 809 GPU 809 RET 809","LOGIN","WIFI DESK"};
+void opd_screen_line(int *, unsigned n, const char *s, int) {
+    assert(n < 5); rows[n]=s;
+}
+int main() {
+    int view=0, iso_font=0;
+    const char *line="WIFI READY";
+""" + call + r"""
+    assert(!strcmp(rows[2],"SWAP 809 GPU 809 RET 809"));
+    assert(!strcmp(rows[4],"WIFI READY"));
+}
+""")
+
+    def test_session_counters_never_substitute_for_dock(self):
+        from prepare import ROOT
+        patch = ROOT/"patches/opd2511-16g/session-status.patch"
+        body = "\n".join(row[1:] for row in patch.read_text().splitlines() if row.startswith("+"))
+        run_cpp(self, r"""
+#include <cassert>
+#include <cstring>
+#include <cstdio>
+#include <cstdint>
+static unsigned opd2511_login=1, opd2511_login_exits=0;
+volatile uint64_t native_ram_block_resident_bytes=77ULL<<20, native_ram_block_failures=0;
+""" + body[body.index("// Session counters"):body.index("opd_session_note(name, start);")] + r"""
+int main() {
+    char row[64];
+    opd_session_note("Setup Assistant",true);
+    opd_session_note("Dock",true);
+    opd_session_note("NotControlCenter",true);
+    opd_session_line(row,sizeof(row));
+    assert(!strcmp(row,"LOGIN 1/0 SET 1/0 UI 0/0 CC 0/0 MB 77 E 0"));
+    opd_session_note("Setup Assistant",false);
+    opd_session_note("SystemUIServer",true);
+    opd_session_note("ControlCenter",true);
+    native_ram_block_resident_bytes=1045ULL<<20; native_ram_block_failures=2;
+    opd_session_line(row,sizeof(row));
+    assert(strlen(row)<=48 && !strcmp(row,"LOGIN 1/0 SET 1/1 UI 1/0 CC 1/0 MB 1045 E 2"));
+}
+""")
+
+    def test_three_finger_radio_status_observes_only_completed_frames(self):
+        from prepare import ROOT
+        src = (ROOT/"patches/opd2511-16g/radio-hud.patch").read_text()
+        body = "\n".join(row[1:] for row in src.splitlines() if row.startswith(("+", " ")))
+        body = body[body.index("static void\nopd_wifi_line"):body.index("void opd2511_queue_poll(unsigned);")]
+        run_cpp(self, r"""
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+unsigned opd_offer_guard, opd2511_observation=1, calls;
+uint64_t native_gop_gpu_completions, native_gop_gpu_offers;
+uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
+volatile uint32_t native_touch_count, native_wifi_stats[29];
+char row[64];
+void opd2511_wifi_row(const char *s) {
+    assert(opd_offer_guard && native_gop_gpu_completions==native_gop_gpu_offers);
+    assert(strlen(s)<=48);
+    strcpy(row,s); ++calls;
+}
+""" + body + r"""
+int main() {
+    native_touch_count=3; opd2511_wifi_tick();
+    native_gop_gpu_offers=1; opd2511_wifi_preview();
+    native_gop_gpu_completions=1; native_gop_gpu_failures=1; opd2511_wifi_preview();
+    native_gop_gpu_failures=0; native_gop_gpu_abandoned=1; opd2511_wifi_preview();
+    native_gop_gpu_abandoned=0; opd2511_observation=2; opd2511_wifi_preview();
+    opd2511_observation=1; opd_offer_guard=1; opd2511_wifi_tick();
+    assert(!calls && opd_offer_guard);
+    opd_offer_guard=0; native_wifi_stats[19]=4; opd2511_wifi_preview();
+    assert(!opd_offer_guard && calls==1 && !strcmp(row,"WIFI READY F0 E0 C0 M0 S0 B0"));
+    native_wifi_stats[19]=7; native_wifi_stats[0]=0xffffffff;
+    native_wifi_stats[21]=(unsigned)-5; opd2511_wifi_preview();
+    assert(!strcmp(row,"WIFI ERR PCIE F0 E-5 C0 M0 S0 B0"));
+    native_touch_count=2;
+    for (unsigned i=0;i<4;++i) opd2511_wifi_tick();
+    assert(calls==6);
+    for (unsigned i=0;i<20;++i) {opd2511_wifi_tick();opd2511_wifi_preview();}
+    assert(calls==6 && !opd_offer_guard);
+}
+""")
+
     def test_status_requires_a_quiet_healthy_gpu_and_blocks_simultaneous_offers(self):
         from prepare import ROOT
         path = ROOT/"patches/opd2511-16g/queue-box.patch"

@@ -110,7 +110,11 @@ def stage(out, sources, cache):
     return work, edk, clang
 
 
-def compile_kernel(work, cache, edk):
+def compile_kernel(work, cache, edk, *, peach_radio=False):
+    wifi = cache / "ath12k-wifi-macos27"
+    if peach_radio:
+        import peach
+        wifi = peach.stage(work, cache)
     repo = work / "UniXNU"
     sdk = subprocess.check_output(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"],
                                   text=True).strip()
@@ -118,7 +122,7 @@ def compile_kernel(work, cache, edk):
     env = dict(os.environ, PATH=f"{cache}/clt-bin:{libexec}:" + os.environ["PATH"],
                ICELAND_MACOS_SDK=sdk, XNU_SDKROOT=sdk, PLATFORM="iPhoneOS",
                ICELAND_GPU_FW_DIR=str(ROOT / "inputs/gpu-fw"),
-               ICELAND_ATH12K_OBJS_DIR=str(cache / "ath12k-wifi-macos27"),
+               ICELAND_ATH12K_OBJS_DIR=str(wifi),
                UNIXNU_EDK2=str(edk), UNIXNU_UEFI=str(work / "uefi"),
                IIG=str(cache / "host-bin/iig"), MIGCOM=libexec + "/migcom",
                PAD5_CLT="1", TIGHTBEAMC="tightbeamc-not-supported", BUILD_DSYM="0",

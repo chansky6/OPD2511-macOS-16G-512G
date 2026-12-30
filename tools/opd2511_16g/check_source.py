@@ -32,6 +32,7 @@ CHECKS = (
     "test_interactive.InteractiveTests.test_silent_profile_uses_only_ufs_and_a_fixed_size_display_slot",
     "test_interactive.InteractiveTests.test_windowserver_control_changes_only_one_option",
     "test_queue.CounterTests",
+    "test_peach.PeachTests",
     "test_radio_memory.PoolTests",
     "test_radio_memory.ArenaTests",
     "test_display.DisplayTests",

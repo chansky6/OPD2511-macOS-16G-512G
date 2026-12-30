@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import lzma
 import re
 import struct
 import subprocess
@@ -54,7 +55,7 @@ def check(mode):
     board_io.inputs(k, mode)
     if mode in board_io.RADIO_MODES:
         check_radio()
-    if mode == "io-pools":
+    if mode in board_io.SPLIT_RADIO:
         import radio_memory
         for folder in (d/"virtual", d/"device", d.parent/"checkouts/iceland/package/wifi"):
             require((folder/"OpdWifiRanges.h").read_text() == radio_memory.header(), "wrong Wi-Fi regions")
@@ -82,26 +83,36 @@ def check(mode):
     sizes = {key: int(x,16) for key,x in re.findall(r"#define (\w+) (0x\w+?)ULL",hdr)}
     sys.path.insert(0,str(native.UDIR/"scripts"))
     from unixnu import ramdisk
-    start = app.index(ramdisk.MAGIC)
+    compact = board_io.compression(mode) == "lzma"
+    marker = struct.pack("<BIQ", 0x5d, 8<<20, sizes["IMAGE_BYTES"]) if compact else ramdisk.MAGIC
+    start = app.index(marker)
     end = start+sizes["PACKED_BYTES"]
     packed = app[start:end]
-    require(app.count(ramdisk.MAGIC)==1 and app.index(dt)==(end+15)&~15 and not any(app[end:app.index(dt)])
+    require(app.count(marker)==1 and app.index(dt)==(end+15)&~15 and not any(app[end:app.index(dt)])
             and zlib.crc32(packed)==sizes["PACKED_CRC"] and zlib.crc32(dt)==sizes["ADT_CRC"],
             "invalid compressed stream")
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp)
-        (path/"packed").write_bytes(packed)
-        ramdisk.decode(path/"packed", path/"decoded", native.EDK)
-        stream = (path/"decoded").read_bytes()
+    if compact:
+        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=64<<20)
+        stream = decoder.decompress(packed, max_length=sizes["IMAGE_BYTES"]+1)
+        require(decoder.eof and not decoder.unused_data, "incomplete or trailing LZMA data")
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/"packed").write_bytes(packed)
+            ramdisk.decode(path/"packed", path/"decoded", native.EDK)
+            stream = (path/"decoded").read_bytes()
     kernel, pc = native.map_kernel(k.read_bytes(), wake=True, system=True)
     require(len(stream)==sizes["IMAGE_BYTES"] and zlib.crc32(stream)==sizes["IMAGE_CRC"]
             and stream==kernel+bytes(49152)+runtime[32768:] and pc==sizes["ENTRY_PA"], "kernel or runtime changed")
-    if mode == "io-pools":
+    if mode in board_io.SPLIT_RADIO:
         symbols = subprocess.check_output(["llvm-nm", "--defined-only", k], text=True)
         arena = [int(row.split()[0], 16) for row in symbols.splitlines()
                  if row.endswith(" __ZN12_GLOBAL__N_16gArenaE")]
         require(len(arena) == 1, "missing or ambiguous Wi-Fi arena")
         radio_memory.check_mapped(kernel, arena[0] - native.VA)
+        if mode == "io-peach":
+            import peach
+            peach.check_kernel(k, stream[:len(kernel)], native.VA)
     table = json.loads((d/"runtime/layout.json").read_text())
     require(table["board_mode"] == mode and table["head_bytes"] == len(stream)+(96 << 20)
             and table["head_bytes"] == report["head"], "wrong memory contract")

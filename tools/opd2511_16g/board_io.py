@@ -6,9 +6,13 @@ from prepare import require
 
 LATE_MODES = ("io-late", "io-live")
 INTERACTIVE_MODES = ("io-ready", "io-wake", "io-trace", "io-guard")
-QUEUE_MODES = ("io-trace", "io-guard", "io-pools")
-CONTROL_MODES = ("io-pools", "io-press", "io-light", "io-radio", "io-combo", *INTERACTIVE_MODES)
-RADIO_MODES = ("io-pools", "io-wifi", "io-live", "io-radio", "io-combo")
+SESSION_RADIO = ("io-session", "io-peach")
+MANUAL_RADIO = ("io-stage", *SESSION_RADIO)
+SPLIT_RADIO = ("io-pools", "io-fit", *MANUAL_RADIO)
+CANCEL_MODES = ("io-guard", *MANUAL_RADIO)
+QUEUE_MODES = ("io-trace", "io-guard", *SPLIT_RADIO)
+CONTROL_MODES = (*SPLIT_RADIO, "io-press", "io-light", "io-radio", "io-combo", *INTERACTIVE_MODES)
+RADIO_MODES = (*SPLIT_RADIO, "io-wifi", "io-live", "io-radio", "io-combo")
 DEFERRED = (*LATE_MODES, "io-light", "io-combo", *INTERACTIVE_MODES)
 PANEL_MODES = ("io-panel", *DEFERRED)
 BOARD_MODES = ("io-lock", "io-panel", "io-audio", "io-wifi", *LATE_MODES, *CONTROL_MODES)
@@ -17,6 +21,9 @@ INTERACTIVE_KERNEL = "9b3ab204ed8f22d1de8569a048f79ca00272b36b5b43f0fc1741cd9f29
 TRACE_KERNEL = "9645a85e45adb6ff755aad3307d35d38eb30ee19c57753dd2004bdb92e31e4b7"
 CANCEL_KERNEL = "7dbe3921603a41b65710df5450dbf4ecc18b262a2f96bc07ef4387d004cd7927"
 POOL_KERNEL = "2e8e2ab0dc7a09a6cf707ec5de0c72cfec26a6239f67b9fa19e9175f3b90b05f"
+SESSION_KERNEL = "b2d8b3ee181370253f58195ea64f2ebb07040da07d3badb5c65bfa20fa9a7d30"
+PEACH_KERNEL = "99c4bf8c6d15497da8574df0f3e4d9fc81f4efb5b06a3dd2b3c75dfc9d346967"
+STAGE_KERNEL = "1ab828b04ad804c1ebae460848bdce76963fdc4ccd5e7abd5dbf85929dd1c195"
 LATE_KERNEL = "00fdcb83c165d10ba0ac712ed81948d6cea768a82fd10b0db762d37b3690e95f"
 MODES = ("io-keys", "io-buttons", *BOARD_MODES)
 METER_MODES = ("gpu-meter", "io-buttons", *BOARD_MODES)
@@ -28,11 +35,21 @@ BUTTONS = dict(keys=["power", "volume_up", "volume_down"], backlight=["KTZ8869",
                platform_sleep=False)
 
 
+def compression(mode):
+    return "lzma" if mode in ("io-audio", "io-fit", *MANUAL_RADIO) else "efi"
+
+
 def kernel_sha(mode):
     require(mode in BOARD_MODES, "unknown board kernel")
     if mode == "io-guard":
         return CANCEL_KERNEL
-    if mode == "io-pools":
+    if mode == "io-peach":
+        return PEACH_KERNEL
+    if mode == "io-session":
+        return SESSION_KERNEL
+    if mode == "io-stage":
+        return STAGE_KERNEL
+    if mode in SPLIT_RADIO:
         return POOL_KERNEL
     if mode == "io-trace":
         return TRACE_KERNEL
@@ -45,7 +62,7 @@ def kernel_sha(mode):
 
 def dma(mode):
     require(mode in BOARD_MODES, "unknown DMA profile")
-    if mode == "io-pools":
+    if mode in SPLIT_RADIO:
         from radio_memory import POOLS
         return [list(w) for w in POOLS]
     if mode in RADIO_MODES:
@@ -71,8 +88,14 @@ def profile(mode):
             out.update(free_wakeup=False)
         if mode in QUEUE_MODES:
             out.update(queue_diagnostics=True, retry_without_vsync=True)
-        if mode == "io-guard":
+        if mode in CANCEL_MODES:
             out.update(cancel_guard=True)
+        if mode in MANUAL_RADIO:
+            out.update(manual_radio=True, three_finger_status=True)
+        if mode in SESSION_RADIO:
+            out.update(session_status=True)
+        if mode == "io-peach":
+            out.update(wifi_chip="WCN7860 hw2.0", wifi_pci="17cb:110e", qdss_after_aux=True)
         return out
     return dict(BUTTONS, backlight=[]) if mode == "io-buttons" else dict(BUTTONS)
 

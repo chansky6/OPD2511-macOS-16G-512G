@@ -21,8 +21,10 @@ HERE = Path(__file__).resolve().parent
 def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=False,
            performance=False, input_monitor=False, strict_gpu=False, gpu_paced=False, peripherals=False,
            late_panel=False, controls=False, interactive=False, trace_queue=False, pools=False,
-           cancel_guard=False):
-    require(not cancel_guard or (trace_queue and not pools), "guarded queue needs the panel-only build")
+           cancel_guard=False, session_status=False, peach_radio=False):
+    require(not peach_radio or session_status, "Peach requires staged radio diagnostics")
+    require(not session_status or (pools and cancel_guard), "session counters require staged radio")
+    require(not cancel_guard or trace_queue, "guarded queue requires retries")
     require(not pools or trace_queue, "split Wi-Fi needs queue status")
     require(not trace_queue or interactive, "queue diagnostics require the interactive kernel")
     require(not interactive or controls, "interactive panel requires timed input")
@@ -108,6 +110,12 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                         extras.append("queue-box.patch")
                     if pools:
                         extras.append("pool-display.patch")
+                        if cancel_guard:
+                            extras.append("radio-hud.patch")
+                            if session_status:
+                                extras.append("session-status.patch")
+                                if peach_radio:
+                                    extras.append("peach-hud.patch")
             if input_monitor:
                 apply_patch(work / "iceland", "opd2511-16g/input-driver.patch")
                 extras.append("input-panel.patch")
@@ -137,7 +145,12 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
             import radio_memory
             radio_memory.stage(work)
             apply_patch(work/"iceland", "opd2511-16g/pool-status.patch")
-    require(rebuild.compile_kernel(work, cache, edk) == base / RELATIVE_KERNEL, "wrong output")
+            if cancel_guard:
+                apply_patch(work/"iceland", "opd2511-16g/radio-trigger.patch")
+                if peach_radio:
+                    apply_patch(work/"iceland", "opd2511-16g/peach-status.patch")
+    require(rebuild.compile_kernel(work, cache, edk, peach_radio=peach_radio) == base / RELATIVE_KERNEL,
+            "wrong output")
 
 
 def check(binary, wake, link=False):

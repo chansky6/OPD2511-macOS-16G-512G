@@ -215,16 +215,20 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         opts.append(f"-DOPD_SYSTEM_HEAD={system['head_bytes']:#x}ULL")
     decompress = EDK / "MdePkg/Library/BaseUefiDecompressLib/BaseUefiDecompressLib.c"
     decoders = [(decompress, "decode.obj")]
-    if mode == "io-audio":
+    if board_io.compression(mode) == "lzma":
         lz = EDK/"MdeModulePkg/Library/LzmaCustomDecompressLib"
         opts.extend(["-I", lz, "-I", EDK/"MdeModulePkg/Include", "-include", "Uefi.h",
-                     "-DOPD_AUDIO_DMA=1", "-DOPD_LZMA=1"])
+                     "-DOPD_LZMA=1"])
         decoders = [(lz/"LzmaDecompress.c", "lzma.obj"), (lz/"Sdk/C/LzmaDec.c", "decode.obj")]
-    elif mode == "io-pools":
+    if mode == "io-audio":
+        opts.append("-DOPD_AUDIO_DMA=1")
+    elif mode in board_io.SPLIT_RADIO:
         import radio_memory
         radio_memory.check_local()
         (out/"OpdWifiRanges.h").write_text(radio_memory.header())
         opts.append("-DOPD_SPLIT_WIFI=1")
+        if mode in ("io-fit", *board_io.MANUAL_RADIO):
+            opts.append("-DOPD_WIFI_REPORT=1")
     elif mode in board_io.RADIO_MODES:
         opts.append("-DOPD_WIFI_DMA=1")
     for src, name in [(HERE/"native.c", "app.obj"), *decoders]:
@@ -250,7 +254,7 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         report.update(storage="read-only SHNGROOT", temporary_data=True, head=system["head_bytes"])
     if mode:
         report.update(board_dma=board_io.dma(mode),
-                      compression="lzma" if mode == "io-audio" else "efi")
+                      compression=board_io.compression(mode))
     if not virtual:
         header = bytearray(4096)
         struct.pack_into("<8sIIII", header, 0, b"ANDROID!", len(app), 0, 0, 1584)

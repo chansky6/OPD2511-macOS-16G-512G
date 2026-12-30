@@ -135,6 +135,11 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | 18:31:47 | `io-ready` | 还没触发背光初始化就停在壁纸，触控与帧号无变化。 |
 | 18:42:25 | `io-wake` | 关闭额外的桌面刷新唤醒逻辑，停在第 44 帧。读到了三段 EFI 常规内存。 |
 | 19:07:06 | `io-trace` | Fastboot 接受启动。约 956 秒后回到 ColorOS A 槽，已核对分区链接。桌面、背光及重启方式待确认。 |
+| 20:04:22 | `io-guard` | 进入 macOS，苹果菜单可正常开关。三指手势可调暗和调亮。「显示器」滑块能移动，屏幕亮度不变。使用者手动回到 Fastboot。 |
+| 20:14:03 | `io-pools` | 绿、绿、红。EFI 第三阶段退出，未运行无线驱动。 |
+| 20:21:23 | `io-fit` | 进入 macOS，Wi-Fi 按钮灰色。黑屏并自行重启，随后按键进入 Fastboot。A 槽仍正常。 |
+| 20:38:10 | `io-stage` | 壁纸可刷新，第 435 秒 GPU 完成 809 帧，第 555 秒仍在等 Dock。三指状态遮住了第三行。约 747 秒后回到 Fastboot，A 槽正常。 |
+| 20:57:36 | `io-session` | 苹果菜单可用。由 `READY` 转为 `WIFI ERR START F0 E-19 C0 M0 S0 B0`。定时重启后使用者按键进入 Fastboot。 |
 
 - [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。早期 `io-lock` 在 HID 回调中连续提交 Control + Command + Q 的按下与释放报告，实机只闪了一下。修订后的 [OpdLock.inc](OpdLock.inc) 已在 `io-press` 上确认有效。
 - `io-late` 在 WindowServer 和 Dock 连续运行至少 3 秒、且期间至少新增两次 GPU 传帧完成后才探测背光。双芯片初始读数必须相同且在 1–2047 内。注册时保留当前亮度，忽略零值请求，非零请求限制在 96–2047。I²C 出错后停止写入。逻辑见 [OpdPanel.h](OpdPanel.h)。
@@ -150,21 +155,47 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 
 `io-ready` 与 `io-wake` 位于 `system-interactive`，已实测两者都曾停在壁纸。新的 `io-trace` 位于 `system-trace`，包含队列重试修复。保留分步锁屏、八核、纯 GPU 传帧、临时 Data 和 900 秒计时。该配置关闭声音、无线及平台睡眠。背光操作可能导致画面停滞。以下步骤针对这台已有系统卷和本地镜像的验证机。
 
-1. 在 Mac 运行 `python3 -B tools/opd2511_16g/check_board_image.py io-trace`。通过后，按上文步骤在新进入的 Bootloader Fastboot 中临时启动一次，配置名用 `io-trace`。
+1. 在 Mac 运行 `python3 -B tools/opd2511_16g/check_board_image.py io-guard`。通过后，按上文步骤在新进入的 Bootloader Fastboot 中临时启动一次，配置名用 `io-guard`。
 2. 记下右上角 `GRAPHICS` 的 `RAM` 一行。四组数字只用于下一版无线驱动选址，和当前可用内存总量无关。启动时不申请这些候选区。
 3. 菜单栏和 Dock 出现后，单指验证苹果菜单可以打开、关闭。随后在桌面空白处双指按住 3 秒，松开后再单指滑动。此时才允许注册背光类和接触 I²C。若画面卡住，停止操作。
-4. 等 5 秒，将控制中心的亮度调低一小格，再调回。分别记录滑块和实际亮度的变化。双芯片写入并回读一致后才更新系统属性。
-5. 如果滑块不可用但触控正常，横屏、USB-C 朝右，在屏幕下三分之一区域内用三指按住约 2 秒后松手。若背光确实变暗，再在上三分之一区域做同样的动作调亮。单次步长为 128，范围 96–2047，不自动重复。此手势用于独立检查亮度硬件。锁屏放在最后。
+4. 等 5 秒。横屏、USB-C 朝右，在屏幕下三分之一的空白处用三指同时按住约 2 秒后松手。变暗后，在上三分之一做同样的动作调亮。单次步长为 128，范围 96–2047，不自动重复。
+5. 系统滑块单独验证。控制中心无可用亮度滑块，「系统设置 → 显示器」中的滑块能移动，实测未改变屏幕亮度。锁屏放在最后。
 
-`io-guard` 位于 `system-cancel`。它与 `io-trace` 保留相同的手势和启动参数，另修正了主屏取消请求后仍计时的问题。复测时将核验和临时启动命令中的配置名同时改为 `io-guard`。两版需分别进入新的 Fastboot 会话。
+`io-guard` 位于 `system-cancel`。它与 `io-trace` 保留相同的手势和启动参数，另修正了主屏取消请求后仍计时的问题。三指调光已经在 `io-guard` 上实测，两版需分别进入新的 Fastboot 会话。
 
-`io-trace`、`io-guard` 和 `io-pools` 在 GPU 至少完成一帧、连续 15 秒没有新帧、没有未完成的 GPU 传帧且无错误时显示五行计数。静止桌面也可能出现计数。再次刷新时，GPU 会覆盖文字。若壁纸停滞，单指滑动 5 秒，记录前后两组读数。
+`io-trace`、`io-guard` 和分段无线包在 GPU 至少完成一帧、连续 15 秒没有新帧、没有未完成的 GPU 传帧且无错误时显示五行计数。静止桌面也可能出现计数。再次刷新时，GPU 会覆盖文字。若壁纸停滞，单指滑动 5 秒，记录前后两组读数。
 
 - `ALIVE` 是内核心跳秒数。`WIN`、`DOCK`、`FINDER` 依次显示进程启动和退出次数。
 - `RAW` 是触控采样次数，`HID` 是送交 HID 的次数。`WAIT` 是 GPU 客户端等待次数。`TIMEOUT` 表示系统取消交换的次数。
 - `SWAP`、`GPU`、`RET` 分别是接受、完成 GPU 传帧、结束交换的计数。`PENDING` 表示等待提交。`REJECT` 和 `WHY` 是拒绝次数和最近原因。
 - `PANEL` 为 1 时仍在等手势，2–4 为启动和准备阶段，5 为双芯片初次读数通过，6 为服务已注册，9 为总线或回读错误。`LEVEL` 是已确认亮度。无线专用版不启用背光，显示 0。
-- `io-pools` 最后一行为 `WIFI` 阶段（十六进制）、`PAGES` 峰值页数、`MISS` 分配失败次数、`SCAN` 扫描次数和 `BSS` 网络数量，不显示网络名或密码。首次试验只检查网络列表。
+- `io-fit` 最后一行为 `WIFI` 阶段（十六进制）、`PAGES` 峰值页数、`MISS` 分配失败次数、`SCAN` 扫描次数和 `BSS` 网络数量，不显示网络名或密码。首次试验只检查网络列表。
+
+`io-pools` 未通过实机第三阶段检查。`io-fit` 使用相同的内核、运行组件和三段地址，以 LZMA 压缩，进入了 macOS，随后意外重启。启动器仅允许离线核验这两个版本。精简版和分阶段版若在第三阶段显示红色，最下方六块的第一块代表阶段，红为初次检查，黄为申请，白为复查，蓝为未取得有效内存表。后五块依次对应内核、UFS、70 MiB、20 MiB、6 MiB 无线区。绿色表示通过，红色表示失败，灰色表示未检查。看到红块后，先重启再进入新的 Fastboot 会话。
+
+### 分阶段无线诊断
+
+`io-peach` 位于 `system-peach`，当前只有这一版无线包可上机。`io-stage` 与 `io-session` 保留用于离线对照，均缺少本机 PCI 设备项。三版均保留 `io-guard` 的主屏取消保护。无线内存在 EFI 阶段预留，驱动等到手势通过检查后才操作无线芯片。无线试验关闭背光控制和声音。**三指查看状态，双指才启动无线**，与背光版手势的用途不同。
+
+1. 在 Mac 上运行 `python3 -B tools/opd2511_16g/check_board_image.py io-peach`，按前述步骤单次临时启动。先只用单指。如果停在壁纸，静置约 20 秒，记录五行读数。如果出现菜单栏和 Dock，单指开关苹果菜单。
+2. 空白处用三指按住约 2 秒，松开，记录 `WIFI` 一行。`READY` 表示桌面进程和控制器已就绪，仍在等手势。`ERR` 后的词标记发生错误的阶段。只做对照时，保持单指操作，跳过下一步。
+3. 确认苹果菜单能开关且状态为 `READY` 后，先松开所有手指至少 1 秒，双指按住空白处 3 秒，松开后单指滑动，再松开。启动需要新的触控报告和 GPU 帧。工作线程等候约 12 分钟后停止，若此时显示 `ERR DESK` 或 `ERR READY`，说明等待结束，无线芯片没有上电。请勿登录或输入网络密码。
+4. 再次三指按住约 2 秒，观察 `WIFI` 一行。状态行仅在 GPU 已完成传帧且没有新任务占用屏幕时绘制。观察控制中心的开关和网络列表，勿记录网络名称。
+
+| 读数 | 含义 |
+| --- | --- |
+| `FILES`、`NET`、`DESK`、`READY` | 运行组件、网络控制器、桌面进程、等待手势 |
+| `MAP`、`POWER`、`PCIE`、`SMMU`、`DMA` | 寄存器映射、上电、链路、地址映射、缓冲区初始化 |
+| `CTL`、`MSI`、`START`、`BOOT`、`EN0`、`UP` | 控制服务、中断、启动驱动、等待固件、调用接口挂接、挂接函数已返回 |
+| `F`、`E`、`C`、`M`、`S`、`B` | 驱动阶段、最近错误、控制会话、分配失败次数、扫描计数、网络数量 |
+
+`UP` 单独不能证明系统开关可用或能联网。固件阶段和扫描统计按约 5 秒的周期刷新。若平板异常发热或停止响应，请停止操作并按下文恢复。
+
+`io-session` 和 `io-peach` 的第三行把 `PENDING`、`REJECT`、`WHY` 简写为 `P`、`R`、`W`。第四行 `LOGIN`、`SET`、`UI`、`CC` 分别统计 loginwindow、Setup Assistant、SystemUIServer、ControlCenter 的启动和退出次数。`MB` 为内存盘常驻量，单位 MiB，包含初始内容。`E` 为内存盘请求失败次数。第五行的 `E` 仍指无线错误。三指手势只刷新第五行。
+
+`io-peach` 最后一行增加十六进制 `D`。从低位到高位依次表示已读取 AMSS、区域数据库、板级数据、M3、辅助微码、QDSS 配置。`D3f` 表示六份文件都曾被取到，不代表芯片已接受配置。只有 `S` 增加才表示驱动报告扫描完成，`B` 为当前网络数。单独核对系统开关和列表。不要发送或记录网络名及密码。
+
+构建需要 `../pad5mac/work/checkouts/UniXNU-sheng/drivers/Ath12kWifi/out/ath12k-src`、`ath12k-wifi-macos27` 缓存及原始符号映射。版本和补丁来源见[设备匹配](../../docs/OPD2511-16G-PROGRESS.md#wcn7860-设备匹配)。
 
 构建使用新目录，已有输出时只做核验。按顺序分别使用 `system_ro.py build` 和 `verify` 配合下表开关，再用对应打包命令。启动器另行核对固定镜像摘要。
 
@@ -173,7 +204,10 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | `--interactive` | `pack-io-ready`、`pack-io-wake` | 历史对照 |
 | `--trace-queue` | `pack-io-trace` | 传帧重试、队列计数和手势背光 |
 | `--cancel-guard` | `pack-io-guard` | 取消主屏排队请求后清除等待标记 |
-| `--pools` | `pack-io-pools` | 分段无线内存，需要本机 EFI 观察记录 |
+| `--pools` | `pack-io-fit`、`pack-io-pools` | 分段无线内存，两版仅供离线对照 |
+| `--staged-radio` | `pack-io-stage` | 分段无线内存、手势后启动无线、三指状态行，旧版仅离线 |
+| `--session-status` | `pack-io-session` | 增加登录和临时数据卷计数，修正三指状态行覆盖，旧版仅离线 |
+| `--peach` | `pack-io-peach` | WCN7860、手势启动和 QDSS 状态 |
 
 驱动逻辑见 [OpdInteractive.h](OpdInteractive.h)、[交互背光补丁](../../patches/opd2511-16g/interactive-panel.patch) 和 [EFI 内存统计](radio_survey.h)。
 
@@ -219,7 +253,10 @@ python3 -B "$T/system_ro.py" verify --interactive
 python3 -B "$T/system_ro.py" verify --trace-queue
 python3 -B "$T/system_ro.py" verify --cancel-guard
 python3 -B "$T/system_ro.py" verify --pools
-for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-guard io-pools; do
+python3 -B "$T/system_ro.py" verify --staged-radio
+python3 -B "$T/system_ro.py" verify --session-status
+python3 -B "$T/system_ro.py" verify --peach
+for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-guard io-pools io-fit io-stage io-session io-peach; do
   python3 -B "$T/check_board_image.py" "$mode" || break
 done
 ```
@@ -238,8 +275,8 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 | 实测按键对照，关闭背光控制 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-buttons` |
 | 修订版按键对照 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-press` |
 | 队列诊断和手势背光，待确认画面 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-trace` |
-| 主屏取消与手势背光，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-guard` |
-| 分段无线内存，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-pools` |
+| 实测桌面、触控和手势背光 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-guard` |
+| 分阶段无线诊断和桌面状态，关闭背光控制 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-peach` |
 
 早期 `--session`、`smp` 和 `touch-debug` 使用 CPU 传帧，`gpu` 允许 CPU 回退，仅保留作历史对照。现在的桌面和外设试验只用 GPU 传帧。
 
@@ -261,7 +298,7 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 
 修订版使用 `system_ro.py build --controls`。构建程序先应用原有的板级适配与延迟背光补丁，再核对三个基线源码文件的摘要，应用 `timed-lock.patch`、`panel-readback.patch` 和 `radio-ready.patch`。打包命令为 `system_ro.py pack-io-press`、`pack-io-light`、`pack-io-radio` 或 `pack-io-combo`。打包先用 QEMU 验证缺少目标分区时的退出路径，真机系统启动需单独验证。
 
-原构建机的驱动回放可用 `PYTHONPATH=tools/opd2511_16g python3 -B -m unittest -v test_controls test_interactive test_queue test_radio_memory test_power_key test_late_panel test_board_wifi test_native.GuardTests`。回放以 `system-late-panel/checkouts` 内的源码为基线，在临时目录应用补丁，模拟定时器、I²C 和无线服务。缺少本机输入时部分用例会跳过或无法编译。新克隆请使用首页的源码检查。
+原构建机的驱动回放可用 `PYTHONPATH=tools/opd2511_16g python3 -B -m unittest -v test_peach test_controls test_interactive test_queue test_radio_memory test_power_key test_late_panel test_board_wifi test_native.GuardTests`。回放以 `system-late-panel/checkouts` 内的源码为基线，在临时目录应用补丁，模拟定时器、I²C 和无线服务。缺少本机输入时部分用例会跳过或无法编译。新克隆请使用首页的源码检查。
 
 带空闲诊断的独立内核由 `system_ro.py build --monitor --idle` 构建。打包使用 `system_ro.py pack-adreno --monitor --extended --idle`（420 秒）或 `system_ro.py pack-adreno --monitor --session`（900 秒）。本机的成品都已存在，请直接核验。
 

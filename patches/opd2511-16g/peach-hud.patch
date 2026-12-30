@@ -1,0 +1,17 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1414,11 +1414,12 @@
+         "SMMU","DMA","CTL","MSI","START","BOOT","EN0","UP"
+     };
+     unsigned step = native_wifi_stats[19];
+-    snprintf(line, size, "WIFI %s%s F%u E%d C%u M%u S%u B%u",
++    snprintf(line, size, "WIFI %s%s F%u E%d C%u M%u S%u B%u D%x",
+         native_wifi_stats[0]==0xffffffffu ? "ERR " : "",
+         step<16 ? labels[step] : "UNKNOWN", native_wifi_stats[20],
+         (int)native_wifi_stats[21], native_wifi_stats[22], native_wifi_stats[26],
+-        native_wifi_stats[27], native_wifi_stats[28]);
++        native_wifi_stats[27], native_wifi_stats[28],
++        __atomic_load_n(&native_wifi_stats[23], __ATOMIC_ACQUIRE));
+ }
+ 
+ extern unsigned opd_offer_guard;
