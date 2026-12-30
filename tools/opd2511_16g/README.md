@@ -134,6 +134,7 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | 17:24:46 | `io-radio` | EFI 内存检查阶段出现绿、绿、红，仍在 Fastboot，未启动无线。 |
 | 18:31:47 | `io-ready` | 还没触发背光初始化就停在壁纸，触控与帧号无变化。 |
 | 18:42:25 | `io-wake` | 关闭额外的桌面刷新唤醒逻辑，停在第 44 帧。读到了三段 EFI 常规内存。 |
+| 19:07:06 | `io-trace` | Fastboot 接受启动。约 956 秒后回到 ColorOS A 槽，已核对分区链接。桌面、背光及重启方式待确认。 |
 
 - [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。早期 `io-lock` 在 HID 回调中连续提交 Control + Command + Q 的按下与释放报告，实机只闪了一下。修订后的 [OpdLock.inc](OpdLock.inc) 已在 `io-press` 上确认有效。
 - `io-late` 在 WindowServer 和 Dock 连续运行至少 3 秒、且期间至少新增两次 GPU 传帧完成后才探测背光。双芯片初始读数必须相同且在 1–2047 内。注册时保留当前亮度，忽略零值请求，非零请求限制在 96–2047。I²C 出错后停止写入。逻辑见 [OpdPanel.h](OpdPanel.h)。
@@ -232,7 +233,7 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 | 实测桌面、触控和计数 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance gpu-meter` |
 | 实测按键对照，关闭背光控制 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-buttons` |
 | 修订版按键对照 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-press` |
-| 队列诊断和手势背光，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-trace` |
+| 队列诊断和手势背光，待确认画面 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-trace` |
 | 分段无线内存，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-pools` |
 
 早期 `--session`、`smp` 和 `touch-debug` 使用 CPU 传帧，`gpu` 允许 CPU 回退，仅保留作历史对照。现在的桌面和外设试验只用 GPU 传帧。

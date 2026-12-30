@@ -212,3 +212,19 @@ int main(){
         flags = board_io.profile("io-pools")
         self.assertFalse(flags["backlight"] or flags["sound"])
         self.assertTrue(flags["wifi"] and flags["timed_lock"] and flags["queue_diagnostics"])
+
+    def test_mapped_kernel_must_have_matching_ranges_msi_and_empty_owners(self):
+        import radio_memory as radio
+        import struct
+        table = b"".join(struct.pack("<QII",a,b,0) for a,b in radio.POOLS)
+        arena = bytes(56 + 2*24576 + 12) + struct.pack("<IIIQ",1,1,0,radio.POOLS[0][0])
+        binary = bytearray(table + arena)
+        radio.check_mapped(binary, len(table))
+        for pos in (3, 16+2, 32+1, len(table)+56, len(binary)-20, len(binary)-8):
+            binary[pos] ^= 1
+            with self.assertRaises(ValueError):
+                radio.check_mapped(binary, len(table))
+            binary[pos] ^= 1
+        for pos in (-1, 0, len(table)+1, len(binary)):
+            with self.assertRaises(ValueError):
+                radio.check_mapped(binary, pos)

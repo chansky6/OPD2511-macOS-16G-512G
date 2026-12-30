@@ -1,6 +1,7 @@
 """OPD2511 low DMA regions, checked against the owner's passive EFI survey."""
 import json
 from pathlib import Path
+import struct
 
 import build
 import dma_map
@@ -27,6 +28,19 @@ def header():
     validate(POOLS)
     return "#define OPD_RADIO_RANGES " + ",".join(
         "{%#xULL,%#xU}" % pair for pair in POOLS) + "\n"
+
+
+def check_mapped(image, arena):
+    """Check the pinned arm64e layout after segment mapping, before any driver runs."""
+    table = b"".join(struct.pack("<QII", base, size, 0) for base, size in POOLS)
+    require(image.count(table) == 1, "missing or ambiguous radio address table")
+    # Three Region pairs and a lock pointer, followed by an initially empty
+    # 16-bit owner array and three 32-bit hints. Only the MSI page is counted.
+    pages = sum(size for _, size in POOLS) // 4096
+    empty = bytes((3*2+1)*8 + pages*2 + 3*4)
+    expected = empty + struct.pack("<IIIQ", 1, 1, 0, POOLS[0][0])
+    require(0 <= arena <= len(image)-len(expected) and image[arena:arena+len(expected)] == expected,
+            "wrong radio pool state or MSI target in mapped kernel")
 
 
 def check_local():

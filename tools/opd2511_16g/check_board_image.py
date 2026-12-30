@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import zlib
@@ -95,6 +96,12 @@ def check(mode):
     kernel, pc = native.map_kernel(k.read_bytes(), wake=True, system=True)
     require(len(stream)==sizes["IMAGE_BYTES"] and zlib.crc32(stream)==sizes["IMAGE_CRC"]
             and stream==kernel+bytes(49152)+runtime[32768:] and pc==sizes["ENTRY_PA"], "kernel or runtime changed")
+    if mode == "io-pools":
+        symbols = subprocess.check_output(["llvm-nm", "--defined-only", k], text=True)
+        arena = [int(row.split()[0], 16) for row in symbols.splitlines()
+                 if row.endswith(" __ZN12_GLOBAL__N_16gArenaE")]
+        require(len(arena) == 1, "missing or ambiguous Wi-Fi arena")
+        radio_memory.check_mapped(kernel, arena[0] - native.VA)
     table = json.loads((d/"runtime/layout.json").read_text())
     require(table["board_mode"] == mode and table["head_bytes"] == len(stream)+(96 << 20)
             and table["head_bytes"] == report["head"], "wrong memory contract")
