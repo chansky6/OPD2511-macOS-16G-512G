@@ -1,0 +1,109 @@
+--- a/package/IcelandLegacyDisplayProbe.cpp
++++ b/package/IcelandLegacyDisplayProbe.cpp
+@@ -374,8 +374,14 @@
+     }
+ }
+ 
++// Serialize the brief offer transition against the optional status box.
++// After a successful offer, the counters protect the GPU until completion.
++unsigned opd_offer_guard = 0;
+ bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t stride, uint32_t width, uint32_t height, uint32_t format) {
+-    return gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter, display, memory, stride, width, height, format);
++    if (__atomic_exchange_n(&opd_offer_guard, 1u, __ATOMIC_ACQUIRE)) return false;
++    bool ok = gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter, display, memory, stride, width, height, format);
++    __atomic_store_n(&opd_offer_guard, 0u, __ATOMIC_RELEASE);
++    return ok;
+ }
+ 
+ void native_legacy_gpu_fallback_observed(int status) {
+--- a/package/IcelandSourceStorage.cpp
++++ b/package/IcelandSourceStorage.cpp
+@@ -101,6 +101,7 @@
+ extern volatile uint32_t native_gop_ready, native_legacy_formats[10];
+ extern volatile uint64_t native_gop_wait_stats[7];
+ extern volatile uint32_t native_legacy_swap_accepted_count, native_legacy_swap_rejected_count;
++extern void opd2511_queue_poll(unsigned);
+ extern void opd2511_gpu_stop_screen(const char *, const char *);
+ extern volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions;
+ extern volatile uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
+@@ -110,6 +111,7 @@
+ {
+     g_hb_ticks++;
+     uint32_t elapsed = g_hb_ticks;
++    if (g_auto_reboot_secs && elapsed % 5u == 0) opd2511_queue_poll(elapsed);
+ 
+     // Only flush UFS every 5s and strictly while holding g_ufs_io_lock so we never
+     // race with APFS/IcelandUfs DMA transactions on the UFS UTRL slot.
+--- a/package/power/IcelandBacklight.cpp
++++ b/package/power/IcelandBacklight.cpp
+@@ -32,6 +32,7 @@
+ void iceland_backlight_static_init(void) __asm__("__GLOBAL__sub_I_IcelandBacklight.cpp");
+ void iceland_backlight_probe(void);
+ bool opd2511_panel_desktop(void);
++volatile unsigned opd_panel_stage = 0, opd_panel_level = 0;
+ extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
+ extern volatile int native_touch_ys[12];
+ extern volatile uint64_t native_gop_gpu_completions;
+@@ -114,6 +115,7 @@
+     bool ioFailed = false;
+     int32_t confirmed = -1;
+     void stopControl() {
++        opd_panel_stage = 9;
+         controlGate.fail();
+         __atomic_store_n(&ioFailed, true, __ATOMIC_RELEASE);
+     }
+@@ -216,6 +218,7 @@
+             target == to && eng[0].written == (int32_t)to && eng[1].written == (int32_t)to &&
+             !geni_i2c_busy(&eng[0].bus) && !geni_i2c_busy(&eng[1].bus)) {
+             confirmed = (int32_t)to;
++            opd_panel_level = to;
+             publishParams(to);
+         }
+         kick(i);
+@@ -347,11 +350,14 @@
+         }
+         publishCalibration();
+         confirmed = (int32_t)level;
++        opd_panel_level = level;
++        opd_panel_stage = 5;
+         publishParams(level);
+         stepTimer = IOTimerEventSource::timerEventSource(this, &IcelandBacklight::stepFired);
+         if (stepTimer && loop->addEventSource(stepTimer) == kIOReturnSuccess)
+             stepTimer->setTimeoutMS(250);
+         registerService();
++        opd_panel_stage = 6;
+         iceland_power_log("[backlight] interactive KTZ8869 level=%u\n", level);
+     }
+ 
+@@ -388,6 +394,7 @@
+         iceland_power_log("[backlight] KTZ8869 GENI I2C prepare usable=(%u,%u) cfg=(0x%x,0x%x)\n",
+                           eng[0].usable ? 1u : 0u, eng[1].usable ? 1u : 0u, cfgs[0], cfgs[1]);
+         if (!eng[0].usable || !eng[1].usable) return false;
++        opd_panel_stage = 4;
+         loop->runAction(&IcelandBacklight::beginAction, this);
+         return true;
+     }
+@@ -429,6 +436,7 @@
+ OSDefineMetaClassAndStructors(IcelandBacklight, IOService)
+ 
+ static void opdStartPanel() {
++    opd_panel_stage = 2;
+     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+     if (!handle) { iceland_power_log("[backlight] preModLoad failed\n"); return; }
+     iceland_backlight_static_init();
+@@ -440,6 +448,7 @@
+         iceland_power_log("[backlight] MMIO map failed\n");
+         return;
+     }
++    opd_panel_stage = 3;
+     wr32(gGcc.va, kGccVote & 0xfffu, rd32(gGcc.va, kGccVote & 0xfffu) | kVoteQup3);
+     IOSleep(2);
+ 
+@@ -453,6 +462,7 @@
+ }
+ 
+ static void opdWaitForDesktop(void *, wait_result_t) {
++    opd_panel_stage = 1;
+     OpdGesture gate{};
+     for (unsigned n = 0; n < 1680; ++n) {
+         IOSleep(500);

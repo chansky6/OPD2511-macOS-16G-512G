@@ -73,6 +73,37 @@ def audit():
                 android_ranges=len(live["reserved"]), allocation_verified=False, flash_ready=False)
 
 
+def survey_spans():
+    """Return half-open MiB spans only. EFI decides which pages are actually free."""
+    audit()
+    android = json.loads(RAM.read_text())
+    facts = json.loads((ROOT/"inputs/device-OPD2511-16-512.json").read_text())
+    avoid = [*reserved_fdt(), *map(tuple, android["reserved"]), (0xac000000, 0xac100000),
+             (0xc5000000, 0xc5020000)]
+    spans = []
+    for first, last in sorted(android["system_ram"]):
+        cursor = max(first, 0x80000000)
+        last = min(last, 0xfc800000)
+        for a, b in sorted(avoid) + [(last, last)]:
+            if cursor >= last:
+                break
+            if b <= cursor:
+                continue
+            lo, hi = (cursor + 0xfffff) >> 20, min(a, last) >> 20
+            if hi - lo >= 4:
+                require(hi - lo < 1000 and (not spans or spans[-1][1] <= lo),
+                        "unexpected low memory span")
+                check_memory(facts, [(lo << 20, (hi-lo) << 20)])
+                spans.append((lo, hi))
+            cursor = max(cursor, b)
+    require(spans and sum(b-a for a, b in spans) <= 1024, "unexpected survey size")
+    return spans
+
+
+def survey_define():
+    return "#define OPD_RADIO_SURVEY " + ",".join("{%d,%d}" % pair for pair in survey_spans())
+
+
 def build_reader(out):
     # The known working application only reads the memory map and outputs bars.
     sites = [int(s, 16) for s in audit()["candidates"]]

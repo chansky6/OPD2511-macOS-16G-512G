@@ -27,6 +27,13 @@ CHECKS = (
     "test_power_key.PowerKeyTests",
     "test_late_panel.PanelTests",
     "test_controls.PackageTests",
+    "test_interactive.InteractiveTests.test_wallpaper_and_touch_without_new_frames_cannot_start_backlight",
+    "test_interactive.InteractiveTests.test_known_bad_radio_address_is_offline_only",
+    "test_interactive.InteractiveTests.test_silent_profile_uses_only_ufs_and_a_fixed_size_display_slot",
+    "test_interactive.InteractiveTests.test_windowserver_control_changes_only_one_option",
+    "test_queue.CounterTests",
+    "test_radio_memory.PoolTests",
+    "test_radio_memory.ArenaTests",
     "test_display.DisplayTests",
 )
 

@@ -49,10 +49,19 @@ static BOOLEAN dma_range_ok(const VOID *buf, UINTN bytes, UINTN stride, BOOLEAN 
     }
     return found;
 }
+#ifdef OPD_SPLIT_WIFI
+#if defined(IO_DMA_PA)
+#error Multiple radio or audio regions requested
+#endif
+#include "radio_guard.h"
+#endif
 static BOOLEAN dma_map_ok(const VOID *buf, UINTN bytes, UINTN stride, BOOLEAN held) {
     if (!dma_range_ok(buf, bytes, stride, held, DMA_PA, DMA_BYTES)) return FALSE;
 #ifdef IO_DMA_PA
     if (!dma_range_ok(buf, bytes, stride, held, IO_DMA_PA, IO_DMA_BYTES)) return FALSE;
+#endif
+#ifdef OPD_SPLIT_WIFI
+    if (!wifi_map_ok(buf, bytes, stride, held)) return FALSE;
 #endif
     return TRUE;
 }

@@ -121,7 +121,7 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 
 ## 按键、背光与无线
 
-以下配置都继承八核、纯 GPU 传帧、触控、只读系统卷和 900 秒计时。实机只验证了表内列出的行为。最后几次为手动重启。当前不启用声音。
+以下配置都继承八核、纯 GPU 传帧、触控、只读系统卷和 900 秒计时。实机只验证了表内列出的行为。实机回到 Fastboot 不算定时回退成功。当前不启用声音。
 
 | 2026-12-30 | 配置 | 结果 |
 | --- | --- | --- |
@@ -129,23 +129,49 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | 13:04:22 | `io-buttons` | 关闭背光控制，保留帧号。触控、菜单栏和 Dock 正常。音量条出现但格数不变，长按电源键弹出关机菜单。 |
 | 13:56:36 | `io-panel` | 启动时启用双 KTZ8869。白字后黑屏，背光亮，未确认桌面。 |
 | 14:03:55 | `io-lock` | 与上一轮同一内核，关闭背光控制。开始时画面黑且有帧号，随后进入桌面。电源键短按仅闪一下，苹果菜单锁屏成功。使用者随后手动返回 ColorOS。 |
+| 17:14:11 | `io-light` | 只有壁纸，帧号不再增加，触控无反应。约 279 秒后手动回 Fastboot。 |
+| 17:19:26 | `io-press` | 同一内核关闭背光。菜单栏正常，短按电源键可停留在锁屏页。约 300 秒后手动回 Fastboot。 |
+| 17:24:46 | `io-radio` | EFI 内存检查阶段出现绿、绿、红，仍在 Fastboot，未启动无线。 |
+| 18:31:47 | `io-ready` | 还没触发背光初始化就停在壁纸，触控与帧号无变化。 |
+| 18:42:25 | `io-wake` | 关闭额外的桌面刷新唤醒逻辑，停在第 44 帧。读到了三段 EFI 常规内存。 |
 
-- [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。早期 `io-lock` 在 HID 回调中连续提交 Control + Command + Q 的按下与释放报告，实机只闪了一下。修订版的反应待测。
+- [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。早期 `io-lock` 在 HID 回调中连续提交 Control + Command + Q 的按下与释放报告，实机只闪了一下。修订后的 [OpdLock.inc](OpdLock.inc) 已在 `io-press` 上确认有效。
 - `io-late` 在 WindowServer 和 Dock 连续运行至少 3 秒、且期间至少新增两次 GPU 传帧完成后才探测背光。双芯片初始读数必须相同且在 1–2047 内。注册时保留当前亮度，忽略零值请求，非零请求限制在 96–2047。I²C 出错后停止写入。逻辑见 [OpdPanel.h](OpdPanel.h)。
 - `io-wifi` 隔离验证无线，`io-live` 合并无线和延迟背光。无线配置为 PCIe 设备预留 `0xb0000000` 起的 128 MiB，校验六个本机固件文件和独立签名的 wpa_supplicant 2.12。配置仅含 `ap_scan=1`，没有预设网络。这些配置保留用于离线对照。
 
 ### 外设修订版
 
-本机使用独立的 `out/opd2511-storage-read/system-controls/` 目录。下面四个配置均使用新内核、原有八核与纯 GPU 传帧参数。先在 Mac 上核验镜像。建议第一次使用 `io-light`，测试亮度后再短按锁屏键。后续单独检查无线。完整对照见[外设修订与回归测试](../../docs/OPD2511-16G-PROGRESS.md#外设修订与回归测试)。
+复现锁屏请用 `io-press`。本机启动包位于 `out/opd2511-storage-read/system-controls/io-press/device/temporary.img`。先以 `--verify-adreno --performance io-press` 核验，再按上文的单次启动步骤将 `gpu-meter` 换为 `io-press`。短按电源键后立即松开，触控可能无法在锁屏页输入密码。长按关机菜单和锁屏均不能证明睡眠唤醒可用。
 
-| 配置 | 亮度控制 | Wi-Fi | 适合排查 |
-| --- | --- | --- | --- |
-| `io-press` | 关 | 关 | 只测按键，排除背光和无线干扰 |
-| `io-light` | 开 | 关 | 调节实际亮度后再试锁屏 |
-| `io-radio` | 关 | 开 | 在控制中心查看无线接口与网络列表 |
-| `io-combo` | 开 | 开 | 独立配置通过后验证能否同时使用 |
+`io-radio` 及 `io-combo`、`io-wifi`、`io-live` 共用的无线 DMA 区未通过实机检查。保留旧镜像作离线对照，启动器已禁止发送。请勿直接使用 Fastboot 绕过检查。实测详情见[本机 EFI 内存检查](../../docs/OPD2511-16G-PROGRESS.md#本机-efi-内存检查)。
 
-短按的 HID 按键序列在独立定时器上分四次发送。亮度控制沿用桌面就绪检查，在双芯片写入并回读一致后更新系统属性。Wi-Fi 等待组件安装完成和网络控制器注册，首次扫描请求失败可重试。未启用自动加入网络、声音和平台休眠。看到锁屏页即可判断会话已锁定，背光是否熄灭另行记录。
+### 手势背光与无线内存检测
+
+`io-ready` 与 `io-wake` 位于 `system-interactive`，已实测两者都曾停在壁纸。新的 `io-trace` 位于 `system-trace`，包含队列重试修复。保留分步锁屏、八核、纯 GPU 传帧、临时 Data 和 900 秒计时。该配置关闭声音、无线及平台睡眠。背光操作可能导致画面停滞。以下步骤针对这台已有系统卷和本地镜像的验证机。
+
+1. 在 Mac 运行 `python3 -B tools/opd2511_16g/check_board_image.py io-trace`。通过后，按上文步骤在新进入的 Bootloader Fastboot 中临时启动一次，配置名用 `io-trace`。
+2. 记下右上角 `GRAPHICS` 的 `RAM` 一行。四组数字只用于下一版无线驱动选址，和当前可用内存总量无关。启动时不申请这些候选区。
+3. 菜单栏和 Dock 出现后，单指验证苹果菜单可以打开、关闭。随后在桌面空白处双指按住 3 秒，松开后再单指滑动。此时才允许注册背光类和接触 I²C。若画面卡住，停止操作。
+4. 等 5 秒，将控制中心的亮度调低一小格，再调回。分别记录滑块和实际亮度的变化。双芯片写入并回读一致后才更新系统属性。
+5. 如果滑块不可用但触控正常，横屏、USB-C 朝右，在屏幕下三分之一区域内用三指按住约 2 秒后松手。若背光确实变暗，再在上三分之一区域做同样的动作调亮。单次步长为 128，范围 96–2047，不自动重复。此手势用于独立检查亮度硬件。锁屏放在最后。
+
+`io-trace` 和 `io-pools` 在 GPU 至少完成一帧、连续 15 秒没有新帧、队列空闲且无错误时显示五行计数。静止桌面也可能出现计数。再次刷新时，GPU 会覆盖文字。若壁纸停滞，单指滑动 5 秒，记录前后两组读数。
+
+- `ALIVE` 是内核心跳秒数。`WIN`、`DOCK`、`FINDER` 依次显示进程启动和退出次数。
+- `RAW` 是触控采样次数，`HID` 是送交 HID 的次数。`WAIT` 是 GPU 客户端等待次数。`TIMEOUT` 表示系统取消交换的次数。
+- `SWAP`、`GPU`、`RET` 分别是接受、完成 GPU 传帧、结束交换的计数。`PENDING` 表示等待提交。`REJECT` 和 `WHY` 是拒绝次数和最近原因。
+- `PANEL` 为 1 时仍在等手势，2–4 为启动和准备阶段，5 为双芯片初次读数通过，6 为服务已注册，9 为总线或回读错误。`LEVEL` 是已确认亮度。无线专用版不启用背光，显示 0。
+- `io-pools` 最后一行为 `WIFI` 阶段（十六进制）、`PAGES` 峰值页数、`MISS` 分配失败次数、`SCAN` 扫描次数和 `BSS` 网络数量，不显示网络名或密码。首次试验只检查网络列表。
+
+构建使用新目录，已有输出时只做核验。按顺序分别使用 `system_ro.py build` 和 `verify` 配合下表开关，再用对应打包命令。启动器另行核对固定镜像摘要。
+
+| 内核开关 | 打包子命令 | 用途 |
+| --- | --- | --- |
+| `--interactive` | `pack-io-ready`、`pack-io-wake` | 历史对照 |
+| `--trace-queue` | `pack-io-trace` | 传帧重试、队列计数和手势背光 |
+| `--pools` | `pack-io-pools` | 分段无线内存，需要本机 EFI 观察记录 |
+
+驱动逻辑见 [OpdInteractive.h](OpdInteractive.h)、[交互背光补丁](../../patches/opd2511-16g/interactive-panel.patch) 和 [EFI 内存统计](radio_survey.h)。
 
 ## 图形诊断与修复
 
@@ -185,7 +211,10 @@ python3 -B "$T/system_ro.py" verify --gpu-paced
 python3 -B "$T/system_ro.py" verify --board
 python3 -B "$T/system_ro.py" verify --late-panel
 python3 -B "$T/system_ro.py" verify --controls
-for mode in io-press io-light io-radio io-combo; do
+python3 -B "$T/system_ro.py" verify --interactive
+python3 -B "$T/system_ro.py" verify --trace-queue
+python3 -B "$T/system_ro.py" verify --pools
+for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-pools; do
   python3 -B "$T/check_board_image.py" "$mode" || break
 done
 ```
@@ -203,9 +232,8 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 | 实测桌面、触控和计数 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance gpu-meter` |
 | 实测按键对照，关闭背光控制 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-buttons` |
 | 修订版按键对照 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-press` |
-| 修订版背光和按键 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-light` |
-| 修订版无线和按键 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-radio` |
-| 修订版三项组合 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-combo` |
+| 队列诊断和手势背光，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-trace` |
+| 分段无线内存，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-pools` |
 
 早期 `--session`、`smp` 和 `touch-debug` 使用 CPU 传帧，`gpu` 允许 CPU 回退，仅保留作历史对照。现在的桌面和外设试验只用 GPU 传帧。
 
@@ -227,7 +255,7 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 
 修订版使用 `system_ro.py build --controls`。构建程序先应用原有的板级适配与延迟背光补丁，再核对三个基线源码文件的摘要，应用 `timed-lock.patch`、`panel-readback.patch` 和 `radio-ready.patch`。打包命令为 `system_ro.py pack-io-press`、`pack-io-light`、`pack-io-radio` 或 `pack-io-combo`。打包先用 QEMU 验证缺少目标分区时的退出路径，真机系统启动需单独验证。
 
-原构建机的驱动回放可用 `PYTHONPATH=tools/opd2511_16g python3 -B -m unittest -v test_controls test_power_key test_late_panel test_board_wifi test_native.GuardTests`。回放以 `system-late-panel/checkouts` 内的源码为基线，在临时目录应用补丁，模拟定时器、I²C 和无线服务。缺少本机输入时部分用例会跳过或无法编译。新克隆请使用首页的源码检查。
+原构建机的驱动回放可用 `PYTHONPATH=tools/opd2511_16g python3 -B -m unittest -v test_controls test_interactive test_queue test_radio_memory test_power_key test_late_panel test_board_wifi test_native.GuardTests`。回放以 `system-late-panel/checkouts` 内的源码为基线，在临时目录应用补丁，模拟定时器、I²C 和无线服务。缺少本机输入时部分用例会跳过或无法编译。新克隆请使用首页的源码检查。
 
 带空闲诊断的独立内核由 `system_ro.py build --monitor --idle` 构建。打包使用 `system_ro.py pack-adreno --monitor --extended --idle`（420 秒）或 `system_ro.py pack-adreno --monitor --session`（900 秒）。本机的成品都已存在，请直接核验。
 

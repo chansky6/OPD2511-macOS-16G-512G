@@ -1,0 +1,81 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -199,6 +199,23 @@
+         __asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
++// Diagnostic text only. No desktop copies, framebuffer sampling or extra mappings.
++void opd2511_queue_box(const char [5][64]);
++void
++opd2511_queue_box(const char lines[5][64])
++{
++    unsigned expected = 11;
++    if (!lines || native_legacy_gop_virtual != opd2511_screen.va ||
++        native_legacy_gop_physical != opd2511_anchor_pa ||
++        !__atomic_compare_exchange_n(&opd2511_screen.state, &expected, 15, false,
++                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
++    struct opd_screen view = {opd2511_screen.va, opd2511_screen.stride, 3};
++    for (unsigned i = 0; i < 5; ++i)
++        (void)opd_screen_line(&view, i, lines[i], iso_font);
++    __asm__ volatile("dsb sy" ::: "memory");
++    __atomic_store_n(&opd2511_screen.state, 11, __ATOMIC_RELEASE);
++}
++
+ bool
+ opd2511_idle_start(bool quiet)
+ {
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1374,6 +1374,52 @@
+     } else if (!strcmp(name, "Finder")) {
+         __atomic_fetch_add(start ? &opd2511_finder : &opd2511_finder_exits, 1, __ATOMIC_RELAXED);
+     }
++}
++
++extern unsigned opd_offer_guard;
++extern volatile unsigned opd_panel_stage, opd_panel_level, opd_gpu_waiting;
++extern volatile uint32_t native_touch_seq, native_touch_hid_reports;
++extern volatile uint32_t native_legacy_retirement_calls, native_legacy_rej_reason;
++extern volatile uint64_t native_gop_wait_stats[7], native_legacy_swap_timeouts;
++extern void opd2511_queue_box(const char [5][64]);
++void opd2511_queue_poll(unsigned);
++void
++opd2511_queue_poll(unsigned elapsed)
++{
++    // Only after 15 quiet seconds. Do not wait on a lock or a client.
++    static uint64_t previous;
++    static unsigned changed;
++    uint64_t done = __atomic_load_n(&native_gop_gpu_completions, __ATOMIC_ACQUIRE);
++    if (!done || previous != done) {
++        previous = done;
++        changed = elapsed;
++        return;
++    }
++    if (elapsed - changed < 15 || opd2511_observation != 1 ||
++        __atomic_exchange_n(&opd_offer_guard, 1u, __ATOMIC_ACQUIRE)) return;
++    if (native_gop_gpu_offers == done && native_gop_gpu_completions == done &&
++        !native_gop_gpu_failures && !native_gop_gpu_abandoned) {
++        char lines[5][64];
++        snprintf(lines[0], sizeof(lines[0]), "ALIVE %u WIN %u/%u DOCK %u/%u FINDER %u/%u",
++            elapsed, opd2511_ws, opd2511_ws_exit, opd2511_docks, opd2511_dock_exits,
++            opd2511_finder, opd2511_finder_exits);
++        snprintf(lines[1], sizeof(lines[1]), "RAW %u HID %u WAIT %u TIMEOUT %u",
++            (unsigned)native_touch_seq/2, (unsigned)native_touch_hid_reports,
++            (unsigned)native_gop_wait_stats[0], (unsigned)native_legacy_swap_timeouts);
++        snprintf(lines[2], sizeof(lines[2]), "SWAP %u GPU %u RET %u PENDING %u",
++            native_legacy_swap_accepted_count, (unsigned)done, native_legacy_retirement_calls,
++            (unsigned)opd_gpu_waiting);
++        snprintf(lines[3], sizeof(lines[3]), "REJECT %u WHY %u PANEL %u LEVEL %u",
++            native_legacy_swap_rejected_count, native_legacy_rej_reason, opd_panel_stage, opd_panel_level);
++        char wm[29] = {};
++        if (PE_parse_boot_arg_str("wm", wm, sizeof(wm)))
++            snprintf(lines[4], sizeof(lines[4]), "RAM %.4s+%.3s %.4s+%.3s %.4s+%.3s %.4s+%.3s",
++                wm, wm+4, wm+7, wm+11, wm+14, wm+18, wm+21, wm+25);
++        else
++            snprintf(lines[4], sizeof(lines[4]), "NO RADIO SURVEY");
++        opd2511_queue_box(lines);
++    }
++    __atomic_store_n(&opd_offer_guard, 0u, __ATOMIC_RELEASE);
+ }
+ 
+ static void

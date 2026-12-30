@@ -154,10 +154,17 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         expected.update(("adsp=2", "audio=3"))
     require((mode is None or mode in board_io.BOARD_MODES) and extra == expected,
             "driver options do not match reserved RAM")
+    survey = [w for w in line.split() if w.partition("=")[0] in {"bgo", "wm"}]
+    require(survey == (list(board_io.INTERACTIVE_ARGS) if mode in board_io.INTERACTIVE_MODES else []),
+            "unexpected interactive panel or map placeholder")
+    if survey:
+        require([w for w in line.split() if w.startswith("ca-free-wakeup=")] ==
+                ["ca-free-wakeup=0" if mode == "io-wake" else "ca-free-wakeup=1"],
+                "unexpected WindowServer timing")
     if mode:
         require(kernel_sha == board_io.kernel_sha(mode), "wrong driver kernel")
         panel = {w for w in line.split() if w.partition("=")[0] in {"backlight", "backlight-control"}}
-        require(panel == (set(board_io.CONTROLS[2:]) if mode in board_io.PANEL_MODES else set()),
+        require(panel == (set(board_io.CONTROLS[2:]) if mode in board_io.PANEL_MODES and not survey else set()),
                 "unexpected backlight profile")
     require(("opd-gpt-read=1" in line.split()) == gpt_reader, "wrong EFI memory contract")
     wake = "opd-active=1" in line.split()
@@ -186,6 +193,12 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         defs["MACHO_BYTES"] = system["tree_address"] - BASE - 16384
     (out / "payload.h").write_text("".join(f"#define {k} {v:#x}ULL\n" for k, v in defs.items())
                                    + "#define XNU_ARGS " + json.dumps(line) + "\n")
+    if survey:
+        import dma_map
+        require(line.endswith(" " + " ".join(survey)) and board_io.dma(mode) is None,
+                "survey must be the last argument and run without wireless DMA")
+        with (out / "payload.h").open("a") as f:
+            f.write(dma_map.survey_define() + "\n")
     (out / "blobs.S").write_text(
         f'.section .rdata,"dr"\n.balign 16\n.global packed\npacked:\n.incbin "{packed}"\n'
         f'.balign 16\n.global adt\nadt:\n.incbin "{dt}"\n')
@@ -207,6 +220,11 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         opts.extend(["-I", lz, "-I", EDK/"MdeModulePkg/Include", "-include", "Uefi.h",
                      "-DOPD_AUDIO_DMA=1", "-DOPD_LZMA=1"])
         decoders = [(lz/"LzmaDecompress.c", "lzma.obj"), (lz/"Sdk/C/LzmaDec.c", "decode.obj")]
+    elif mode == "io-pools":
+        import radio_memory
+        radio_memory.check_local()
+        (out/"OpdWifiRanges.h").write_text(radio_memory.header())
+        opts.append("-DOPD_SPLIT_WIFI=1")
     elif mode in board_io.RADIO_MODES:
         opts.append("-DOPD_WIFI_DMA=1")
     for src, name in [(HERE/"native.c", "app.obj"), *decoders]:

@@ -88,3 +88,47 @@ class LayoutTests(unittest.TestCase):
             native.map_kernel(broken)
         with self.assertRaises(ValueError):
             native.map_kernel(raw[:-1])
+
+
+class SurveyTests(unittest.TestCase):
+    def test_survey_rejects_holes_overlaps_and_nonconventional_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inc = native.EDK / "MdePkg/Include"
+            app = Path(tmp) / "survey"
+            subprocess.run(["clang", "-fshort-wchar", "-I", inc, "-I", inc / "AArch64",
+                            "-I", Path(__file__).parent, "-Wall", "-Werror", "-O2",
+                            "-fsanitize=undefined,address", "-x", "c", "-", "-o", app],
+                           text=True, check=True, input="""
+#include <assert.h>
+#define OPD_GPT_READ 1
+#include "native_guard.h"
+#define OPD_RADIO_SURVEY {2600,2752},{2800,3000}
+#include "radio_survey.h"
+#define FREE(a,b) {.Type=EfiConventionalMemory,.PhysicalStart=(a)*0x100000ULL,.NumberOfPages=(b)*256}
+int main(void) {
+    EFI_MEMORY_DESCRIPTOR map[] = {
+        FREE(2600,150), FREE(2800,64), FREE(2864,64), FREE(2930,90),
+        {.Type=EfiReservedMemoryType,.PhysicalStart=2700ULL<<20,.NumberOfPages=1},
+        {.Type=EfiConventionalMemory,.PhysicalStart=2752ULL<<20,.NumberOfPages=48*256}
+    };
+    assert(!usable_map(map,sizeof(map),sizeof(map[0]),FALSE));
+    assert(!dma_map_ok(map,sizeof(map),sizeof(map[0]),FALSE));
+    CHAR8 out[30] = "X0000000000000000000000000000Y";
+    #define TEST(s) do { survey_map(map, sizeof(map), sizeof(map[0]), out+1); \
+        assert(out[0]=='X' && out[29]=='Y' && !__builtin_memcmp(out+1,s,28)); } while (0)
+    TEST("2600100293007028000642864064");
+    map[1].Attribute=EFI_MEMORY_RUNTIME;
+    map[2].Type=EfiBootServicesData;
+    map[3].Type=EfiLoaderData;
+    TEST("2600100270104900000000000000");
+    map[4].NumberOfPages=0;
+    TEST("2600150000000000000000000000");
+    map[0].Attribute=EFI_MEMORY_RO;
+    TEST("0000000000000000000000000000");
+    map[0].Attribute=0;
+    map[0].NumberOfPages=MAX_UINT64;
+    TEST("0000000000000000000000000000");
+    return 0;
+}
+""")
+            subprocess.run([app],check=True)

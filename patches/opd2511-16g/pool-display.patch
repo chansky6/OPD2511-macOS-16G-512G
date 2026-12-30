@@ -1,0 +1,37 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1376,6 +1376,16 @@
+     }
+ }
+ 
++extern volatile uint32_t native_wifi_stats[29];
++static void
++opd_wifi_line(char *line, unsigned size)
++{
++    // Phase, peak pages, allocation misses, completed scans, network count.
++    snprintf(line, size, "WIFI %x PAGES %u MISS %u SCAN %u BSS %u",
++        native_wifi_stats[0], native_wifi_stats[25], native_wifi_stats[26],
++        native_wifi_stats[27], native_wifi_stats[28]);
++}
++
+ extern unsigned opd_offer_guard;
+ extern volatile unsigned opd_panel_stage, opd_panel_level, opd_gpu_waiting;
+ extern volatile uint32_t native_touch_seq, native_touch_hid_reports;
+@@ -1416,7 +1426,7 @@
+             snprintf(lines[4], sizeof(lines[4]), "RAM %.4s+%.3s %.4s+%.3s %.4s+%.3s %.4s+%.3s",
+                 wm, wm+4, wm+7, wm+11, wm+14, wm+18, wm+21, wm+25);
+         else
+-            snprintf(lines[4], sizeof(lines[4]), "NO RADIO SURVEY");
++            opd_wifi_line(lines[4], sizeof(lines[4]));
+         opd2511_queue_box(lines);
+     }
+     __atomic_store_n(&opd_offer_guard, 0u, __ATOMIC_RELEASE);
+@@ -1448,7 +1458,7 @@
+         snprintf(line, sizeof(line), "RAM %.4s+%.3s %.4s+%.3s %.4s+%.3s %.4s+%.3s",
+             wm, wm+4, wm+7, wm+11, wm+14, wm+18, wm+21, wm+25);
+     } else {
+-        snprintf(line, sizeof(line), "RAM UNKNOWN");
++        opd_wifi_line(line, sizeof(line));
+     }
+     (void)opd2511_screen_row(3, line);
+     snprintf(line, sizeof(line), "GPU COPY %u/%u  FAIL %u  SWAP %u",

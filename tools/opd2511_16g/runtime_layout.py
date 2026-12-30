@@ -37,6 +37,12 @@ def stage(kernel, folder, *, system=False, boot_cpu_only=False, gpu_convert=Fals
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         work = Path(tmp)
         board = prepare.stage_board(build.INPUTS, work)
+        if board_mode == "io-pools":
+            import radio_memory
+            radio_memory.check_local()
+            config = work/"iceland/board.toml"
+            radio_memory.board_toml(config)
+            board = tomllib.loads(config.read_text())
         sys.path.insert(0, str(native.UDIR / "scripts"))
         try:
             from unixnu.profiles import merge

@@ -1,0 +1,20 @@
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -458,6 +458,7 @@
+                       startRc, msiRc, kMsiSpi, nw_wifi_stats.stage, nw_wifi_stats.last_err,
+                       static_cast<unsigned>(gMsiCount));
+     if (startRc != 0) {
++        wifiPcieQuiesceInternal("wireless-start");
+         __atomic_store_n(&native_wifi_stats[0], 0xffffffffu, __ATOMIC_RELEASE);
+         thread_terminate(current_thread());
+         return;
+@@ -530,6 +531,9 @@
+ 
+         if (now >= nextStatusMs) {
+             nextStatusMs = now + 5000ULL;
++            const int count = nw_wifi_bss_count();
++            __atomic_store_n(&native_wifi_stats[27], nw_wifi_stats.scans, __ATOMIC_RELEASE);
++            __atomic_store_n(&native_wifi_stats[28], count < 0 ? 0u : (unsigned)count, __ATOMIC_RELEASE);
+             if (nw_wifi_stats.stage < 4u && gMsiAttached) nw_wifi_irq_pending(0xffffu);
+             nw_control_stats cs{};
+             nw_wifi_control_stats_get(&cs);

@@ -5,24 +5,36 @@ import dma_map
 from prepare import require
 
 LATE_MODES = ("io-late", "io-live")
-CONTROL_MODES = ("io-press", "io-light", "io-radio", "io-combo")
-RADIO_MODES = ("io-wifi", "io-live", "io-radio", "io-combo")
-DEFERRED = (*LATE_MODES, "io-light", "io-combo")
+INTERACTIVE_MODES = ("io-ready", "io-wake", "io-trace")
+QUEUE_MODES = ("io-trace", "io-pools")
+CONTROL_MODES = ("io-pools", "io-press", "io-light", "io-radio", "io-combo", *INTERACTIVE_MODES)
+RADIO_MODES = ("io-pools", "io-wifi", "io-live", "io-radio", "io-combo")
+DEFERRED = (*LATE_MODES, "io-light", "io-combo", *INTERACTIVE_MODES)
 PANEL_MODES = ("io-panel", *DEFERRED)
 BOARD_MODES = ("io-lock", "io-panel", "io-audio", "io-wifi", *LATE_MODES, *CONTROL_MODES)
 CONTROL_KERNEL = "585d5afe6ac4fcb6bcc25bc44fc4c72d15835ea61be3f93b2a600ae0651adb92"
+INTERACTIVE_KERNEL = "9b3ab204ed8f22d1de8569a048f79ca00272b36b5b43f0fc1741cd9f29ec4451"
+TRACE_KERNEL = "9645a85e45adb6ff755aad3307d35d38eb30ee19c57753dd2004bdb92e31e4b7"
+POOL_KERNEL = "2e8e2ab0dc7a09a6cf707ec5de0c72cfec26a6239f67b9fa19e9175f3b90b05f"
 LATE_KERNEL = "00fdcb83c165d10ba0ac712ed81948d6cea768a82fd10b0db762d37b3690e95f"
 MODES = ("io-keys", "io-buttons", *BOARD_MODES)
 METER_MODES = ("gpu-meter", "io-buttons", *BOARD_MODES)
 BOARD_KERNEL = "d199fa5cc82720592b6b064809828dbb1233ba8482ab89067a467019a0093f16"
 UNUSED = ("window-auto=0", "outside-bs=0", "outside-splash-tail=0", "payload-disk-outside=0")
 CONTROLS = ("buttons=1", "buttons-sleep=1", "backlight=1", "backlight-control=1")
+INTERACTIVE_ARGS = ("bgo=1", "wm=" + "0"*28)
 BUTTONS = dict(keys=["power", "volume_up", "volume_down"], backlight=["KTZ8869", "KTZ8869"],
                platform_sleep=False)
 
 
 def kernel_sha(mode):
     require(mode in BOARD_MODES, "unknown board kernel")
+    if mode == "io-pools":
+        return POOL_KERNEL
+    if mode == "io-trace":
+        return TRACE_KERNEL
+    if mode in INTERACTIVE_MODES:
+        return INTERACTIVE_KERNEL
     if mode in CONTROL_MODES:
         return CONTROL_KERNEL
     return LATE_KERNEL if mode in LATE_MODES else BOARD_KERNEL
@@ -30,6 +42,9 @@ def kernel_sha(mode):
 
 def dma(mode):
     require(mode in BOARD_MODES, "unknown DMA profile")
+    if mode == "io-pools":
+        from radio_memory import POOLS
+        return [list(w) for w in POOLS]
     if mode in RADIO_MODES:
         return [0xb0000000, 0x8000000]
     if mode == "io-audio":
@@ -47,6 +62,12 @@ def profile(mode):
             out.update(after_dock=True, minimum_level=96)
         if mode in CONTROL_MODES:
             out.update(timed_lock=True, readback=mode in DEFERRED, wifi_ready_check=mode in RADIO_MODES)
+        if mode in INTERACTIVE_MODES:
+            out.update(two_finger_hold=True, three_finger_step=128, passive_dma_survey=True)
+        if mode == "io-wake":
+            out.update(free_wakeup=False)
+        if mode in QUEUE_MODES:
+            out.update(queue_diagnostics=True, retry_without_vsync=True)
         return out
     return dict(BUTTONS, backlight=[]) if mode == "io-buttons" else dict(BUTTONS)
 
@@ -55,7 +76,7 @@ def configure(words, mode):
     require(mode in MODES, "unknown peripheral mode")
     require(not any(w.partition("=")[0] in {
         "buttons", "buttons-sleep", "backlight", "backlight-control", "battery", "wifi",
-        "wifi-aj", "audio", "adsp", "usb", "usb-host", "bt", "cpufreq", "oplock"} for w in words),
+        "wifi-aj", "audio", "adsp", "usb", "usb-host", "bt", "cpufreq", "oplock", "wm", "bgo"} for w in words),
         "unexpected board options")
     require({"svooc=0", "usb-pd-9v=0", "platform-sleep=0", "opd-root-ro=1", "data-persist=0",
              "fb-gpu=1", "offline-legacy-cpu-present=0", "offline-hid-input=1", "touch-hid=1",
@@ -63,6 +84,12 @@ def configure(words, mode):
     if mode in BOARD_MODES:
         require("opgm=1" in words, "need live frame count")
         add = list(CONTROLS[2:]) if mode in PANEL_MODES else []
+        if mode in INTERACTIVE_MODES:
+            add = list(INTERACTIVE_ARGS)
+        if mode == "io-wake":
+            require(words.count("ca-free-wakeup=1") == 1 and "ca-triple-buffer=1" in words,
+                    "missing base WindowServer timing")
+            words = ["ca-free-wakeup=0" if w == "ca-free-wakeup=1" else w for w in words]
         if mode in RADIO_MODES:
             add.append("wifi=3")
         if mode == "io-audio":

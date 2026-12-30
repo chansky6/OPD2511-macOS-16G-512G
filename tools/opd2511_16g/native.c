@@ -18,6 +18,13 @@ static EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 static UINT64 map[MAP_LIMIT / 8], scratch[16384];
 static EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
 static const CHAR8 arguments[] = XNU_ARGS;
+#ifdef OPD_RADIO_SURVEY
+#if defined(IO_DMA_PA) || defined(OPD_SPLIT_WIFI)
+#error Survey is passive and must not reserve a radio or audio window
+#endif
+#include "radio_survey.h"
+static CHAR8 runs[28];
+#endif
 
 // Freestanding dependencies of the unmodified EDK II UEFI decompressor.
 UINT64 EFIAPI LShiftU64(UINT64 value, UINTN shift) { return value << shift; }
@@ -96,12 +103,16 @@ static BOOLEAN unpack(UINT8 *dst) {
 static BOOLEAN memory(EFI_BOOT_SERVICES *bs, BOOLEAN held, UINTN *key) {
     UINTN size = sizeof(map), stride = 0;
     UINT32 version = 0;
-    return bs->GetMemoryMap(&size, (VOID *)map, key, &stride, &version) == EFI_SUCCESS &&
+    BOOLEAN valid = bs->GetMemoryMap(&size, (VOID *)map, key, &stride, &version) == EFI_SUCCESS &&
            version == EFI_MEMORY_DESCRIPTOR_VERSION &&
 #ifdef OPD_GPT_READ
            dma_map_ok(map, size, stride, held) &&
 #endif
            usable_map(map, size, stride, held);
+#ifdef OPD_RADIO_SURVEY
+    if (valid && !held) survey_map(map, size, stride, runs);
+#endif
+    return valid;
 }
 
 static BOOLEAN video(void) {
@@ -143,6 +154,9 @@ EFI_STATUS EFIAPI XnuMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
 #ifdef OPD_GPT_READ
     BOOLEAN dma_held = FALSE;
     EFI_PHYSICAL_ADDRESS dma = DMA_PA;
+#ifdef OPD_SPLIT_WIFI
+    UINTN pool_count = 0;
+#endif
 #ifdef IO_DMA_PA
     BOOLEAN io_held = FALSE;
     EFI_PHYSICAL_ADDRESS extra = IO_DMA_PA;
@@ -168,6 +182,9 @@ EFI_STATUS EFIAPI XnuMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
         goto reject;
     dma_held = TRUE;
     if (dma != DMA_PA) goto reject;
+#ifdef OPD_SPLIT_WIFI
+    if (!wifi_hold(bs, &pool_count)) goto reject;
+#endif
 #ifdef IO_DMA_PA
     if (bs->AllocatePages(AllocateAddress, EfiLoaderData, IO_DMA_BYTES/EFI_PAGE_SIZE, &extra) != EFI_SUCCESS)
         goto reject;
@@ -212,6 +229,16 @@ EFI_STATUS EFIAPI XnuMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     args->Video[4] = gop->Mode->Info->VerticalResolution;
     args->Video[5] = 32;
     for (UINTN i=0; i<sizeof(arguments); ++i) args->CommandLine[i] = arguments[i];
+#ifdef OPD_RADIO_SURVEY
+    STATIC_ASSERT(sizeof(arguments) > sizeof(runs) + 5, "missing survey slot");
+    const UINTN slot = sizeof(arguments) - 1 - sizeof(runs);
+    if (arguments[slot-4] != ' ' || arguments[slot-3] != 'w' ||
+        arguments[slot-2] != 'm' || arguments[slot-1] != '=') goto reject;
+    for (UINTN i=0; i<sizeof(runs); ++i) {
+        if (arguments[slot+i] != '0' || runs[i] < '0' || runs[i] > '9') goto reject;
+        args->CommandLine[slot+i] = runs[i];
+    }
+#endif
     for (UINTN i=0; i<ADT_BYTES; ++i) ((UINT8 *)(UINTN)tree)[i] = adt[i];
     if (crc((const UINT8 *)(UINTN)tree, ADT_BYTES) != ADT_CRC ||
         args->TopOfKernelData + (96ULL<<20) != base + KERNEL_HEAD) goto reject;
@@ -233,6 +260,9 @@ EFI_STATUS EFIAPI XnuMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     }
     for (;;) __asm__ volatile("wfe");
 reject:
+#ifdef OPD_SPLIT_WIFI
+    wifi_release(bs, pool_count);
+#endif
 #ifdef IO_DMA_PA
     if (io_held) bs->FreePages(extra, IO_DMA_BYTES/EFI_PAGE_SIZE);
 #endif

@@ -344,6 +344,21 @@ def check_kernel(kernel, mode):
     if mode in board_io.DEFERRED:
         require(b"_opd2511_panel_desktop" in data and b"[backlight] preserving firmware state" in data,
                 "missing delayed backlight gate")
+    if mode in board_io.INTERACTIVE_MODES:
+        require(b"gImpersonating" not in data and all(s in data for s in (
+            b"[backlight] interactive KTZ8869", b"IcelandBacklight9stepFired", b"_native_touch_seq",
+            b"_native_touch_hid_reports", b"_native_touch_ys", b"RAM %.4s+%.3s")),
+            "missing interactive brightness controls or survey")
+    if mode in board_io.QUEUE_MODES:
+        require(all(s in data for s in (b"_opd_offer_guard", b"_opd2511_queue_poll",
+                    b"_opd2511_queue_box", b"ALIVE %u WIN", b"PANEL %u LEVEL %u")),
+                "missing queue observation")
+    if mode == "io-pools":
+        import radio_memory
+        radio_memory.check_local()
+        require(b"OPD2511 three DMA pools ready" in data and b"WIFI %x PAGES %u MISS" in data,
+                "missing disjoint radio buffers or progress counters")
+        return
     if board_io.dma(mode) is None:
         return
     lo, length = board_io.dma(mode)

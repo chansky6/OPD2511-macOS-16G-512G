@@ -1,0 +1,214 @@
+"""Check only synthetic addresses. Never map or power the physical controller."""
+import unittest
+
+from test_controls import run_cpp
+
+
+class PoolTests(unittest.TestCase):
+    def test_each_request_fits_one_observed_window(self):
+        import radio_memory as radio
+        spans = [(2817,2891),(3153,3176),(3144,3152)]
+        self.assertEqual(sum(n for _,n in radio.POOLS), 96<<20)
+        for base, size in radio.POOLS:
+            self.assertTrue(any((lo<<20)<base<base+size<(hi<<20) for lo,hi in spans))
+        self.assertNotIn("0xb0000000",radio.header())
+        for bad in ([(0xb0000000,128<<20)],[(0xc5000000,131072)],[(0xc5100000,1<<20)],
+                    [radio.POOLS[0]]*3, [*radio.POOLS[:2], (0x100000000, 6<<20)]):
+            with self.assertRaises(ValueError):
+                radio.validate(bad)
+
+    def test_alignment_reuse_overflow_and_exhaustion(self):
+        import radio_memory as radio
+        run_cpp(self, r"""
+#include <cassert>
+#include <cstdint>
+#include <cstddef>
+#include <vector>
+#include <algorithm>
+#include <random>
+""" + radio.header() + r"""
+#include "OpdDma.h"
+int main(){
+    OpdDma pool{};
+    assert(pool.locate(opdRegions[0].pa,4096)==-1);
+    assert(!pool.alloc(0) && !pool.alloc(SIZE_MAX) && !pool.alloc(71u<<20));
+    assert(pool.used==1);
+    auto first=pool.alloc(16u<<20);
+    assert(first && !(first% (16u<<20)));
+    assert(!pool.release(first+4096) && !pool.release(0));
+    assert(pool.locate(first+1,(16u<<20)-1)>=0);
+    assert(pool.locate(first+1,16u<<20)==-1);
+    assert(pool.locate(first,SIZE_MAX)==-1);
+    assert(pool.release(first) && !pool.release(first));
+    assert(pool.locate(first,1)==-1);
+    for(auto &r:opdRegions){
+        assert(pool.locate(r.pa-1,4)==-1);
+        assert(pool.locate(r.pa+r.bytes-1,2)==-1);
+    }
+    std::vector<uint64_t> blocks;
+    for(unsigned i=0;i<24575;i++){
+        uint64_t pa=pool.alloc(4096);
+        assert(pa && pa!=opdRegions[0].pa && pool.locate(pa,4096)>=0);
+        assert(pool.locate(pa,4097)==-1);
+        blocks.push_back(pa);
+    }
+    assert(!pool.alloc(1) && pool.used==24576 && pool.peak==24576);
+    std::sort(blocks.begin(),blocks.end());
+    assert(std::adjacent_find(blocks.begin(),blocks.end())==blocks.end());
+    std::mt19937 gen(42); std::shuffle(blocks.begin(),blocks.end(),gen);
+    for(auto pa:blocks) assert(pool.release(pa));
+    assert(pool.used==1 && !pool.release(opdRegions[0].pa));
+    for(size_t n=1;n<(32u<<20);n=n*2+1){
+        uint64_t p=pool.alloc(n);
+        assert(p && pool.locate(p,n)>=0 && !(p&4095));
+        assert(pool.release(p));
+    }
+}
+""")
+
+
+class EfiTests(unittest.TestCase):
+    def test_each_pool_must_survive_exit_recheck_and_partial_failure_unwinds(self):
+        from pathlib import Path
+        import subprocess
+        import tempfile
+
+        import native, radio_memory
+        inc = native.EDK/"MdePkg/Include"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/"OpdWifiRanges.h").write_text(radio_memory.header())
+            subprocess.run(["clang", "-fshort-wchar", "-O2", "-Wall", "-Werror", "-I", inc,
+                            "-I", inc/"AArch64", "-I", out, "-I", Path(__file__).parent, "-x", "c",
+                            "-", "-o", out/"test"], text=True, check=True, input=r"""
+#include <assert.h>
+#define OPD_GPT_READ 1
+#define OPD_SPLIT_WIFI 1
+#include "native_guard.h"
+EFI_MEMORY_DESCRIPTOR map[5];
+unsigned allocated, fail;
+EFI_STATUS EFIAPI reserve(EFI_ALLOCATE_TYPE how, EFI_MEMORY_TYPE ty, UINTN n, EFI_PHYSICAL_ADDRESS *pa) {
+    assert(how==AllocateAddress && ty==EfiLoaderData && allocated<3);
+    assert(*pa==opd_wifi[allocated].pa && n==opd_wifi[allocated].bytes/EFI_PAGE_SIZE);
+    if(allocated==fail)return EFI_OUT_OF_RESOURCES;
+    map[allocated++].Type=ty;
+    return EFI_SUCCESS;
+}
+EFI_STATUS EFIAPI release(EFI_PHYSICAL_ADDRESS pa, UINTN n) {
+    assert(allocated && pa==opd_wifi[allocated-1].pa && n==map[allocated-1].NumberOfPages);
+    map[--allocated].Type=EfiConventionalMemory;
+    return EFI_SUCCESS;
+}
+#define VALID(held) dma_map_ok(map,sizeof(map),sizeof(map[0]),held)
+int main(void) {
+    EFI_BOOT_SERVICES bs={.AllocatePages=reserve,.FreePages=release};
+    for(unsigned i=0;i<3;i++)map[i]=(EFI_MEMORY_DESCRIPTOR){.Type=7,.PhysicalStart=opd_wifi[i].pa,
+        .NumberOfPages=opd_wifi[i].bytes/EFI_PAGE_SIZE};
+    map[3]=(EFI_MEMORY_DESCRIPTOR){.Type=7,.PhysicalStart=DMA_PA,.NumberOfPages=DMA_BYTES/EFI_PAGE_SIZE};
+    assert(!usable_map(map,sizeof(map),sizeof(map[0]),FALSE));
+    assert(VALID(FALSE) && !VALID(TRUE));
+    for (fail=0;fail<=3;fail++) {
+        UINTN n=0;
+        assert(wifi_hold(&bs,&n)==(fail==3));
+        assert(n==fail && !VALID(TRUE));
+        map[3].Type=EfiLoaderData;
+        assert(VALID(TRUE)==(fail==3));
+        if(fail==3)for(unsigned i=0;i<3;i++){
+            map[i].Attribute=EFI_MEMORY_RUNTIME;
+            assert(!VALID(TRUE));
+            map[i].Attribute=0;--map[i].NumberOfPages;
+            assert(!VALID(TRUE)); ++map[i].NumberOfPages;
+        }
+        wifi_release(&bs,n);
+        map[3].Type=EfiConventionalMemory;
+        assert(!allocated && VALID(FALSE));
+    }
+    for(unsigned i=0;i<3;i++){
+        map[i].Type=EfiBootServicesData;
+        assert(!VALID(FALSE));
+        map[i].Type=7;map[4]=(EFI_MEMORY_DESCRIPTOR){.Type=EfiReservedMemoryType,
+            .PhysicalStart=map[i].PhysicalStart+EFI_PAGE_SIZE,.NumberOfPages=1};
+        assert(!VALID(FALSE));
+        map[4].NumberOfPages=0;
+    }
+}
+""")
+            subprocess.run([out/"test"],check=True)
+
+
+class ArenaTests(unittest.TestCase):
+    def test_map_and_sync_cannot_cross_an_allocation(self):
+        from pathlib import Path
+        import radio_memory
+        impl = Path(__file__).with_name('OpdWifiArena.inc').read_text()
+        impl = impl.replace('#include "OpdWifiRanges.h"', radio_memory.header())
+        impl = impl[:impl.index("static void opdCacheRange")] + """
+static unsigned syncs;
+static void opdCacheRange(uintptr_t,size_t){++syncs;}
+""" + impl[impl.index("bool wifiArenaInit()"):]
+        run_cpp(self, r"""
+#include <cassert>
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
+#include <cstdlib>
+#include <vector>
+#include <memory>
+using IOLock = bool;
+static IOLock lock;
+IOLock *IOLockAlloc() {return &lock;}
+void IOLockLock(IOLock *l) {assert(!*l); *l=true;}
+void IOLockUnlock(IOLock *l) {assert(*l); *l=false;}
+volatile unsigned native_wifi_stats[29];
+constexpr int kIOMapWriteCombineCache=7;
+void iceland_power_log(const char *,...) {}
+struct FakeMap {
+    uintptr_t base;
+    size_t n;
+    void *addr;
+    ~FakeMap(){free(addr);}
+    uintptr_t getPhysicalAddress() const{return base;}
+    size_t getLength() const{return n;}
+};
+struct Region{std::unique_ptr<FakeMap> keep; uintptr_t va=0;};
+bool mapRegion(uint64_t pa,size_t bytes,Region &r,int flags) {
+    assert(flags==kIOMapWriteCombineCache);
+    void *p=nullptr;
+    if(posix_memalign(&p,4096,bytes))return false;
+    r.keep.reset(new FakeMap{pa,bytes,p});r.va=(uintptr_t)p;return true;
+}
+""" + impl + r"""
+int main(){
+    assert(kPcie0SidBase==0x1400u && kPcie0SidMask==1u);
+    assert(!wifiArenaAlloc(1,nullptr) && !wifiArenaMap(nullptr,1,0));
+    assert(wifiArenaInit() && !wifiArenaInit() && syncs==1);
+    assert(!wifiArenaMap((void*)gArena.win[0].va,1,0));
+    uint64_t pa=1;
+    assert(!wifiArenaAlloc(SIZE_MAX,&pa) && pa==0);
+    for(size_t n:{4096u,1u<<20,8u<<20,32u<<20}){
+        auto p=(uint8_t*)wifiArenaAlloc(n,&pa);
+        assert(p && pa && !p[0] && !p[n-1]);
+        assert(wifiArenaMap(p,n,0)==pa && wifiArenaMap(p+n-1,1,0)==pa+n-1);
+        assert(!wifiArenaMap(p+n-1,2,0) && !wifiArenaMap(p,0,0));
+        unsigned before=syncs;
+        wifiArenaSync(pa+n-1,2,0); wifiArenaSync(pa, SIZE_MAX,0);
+        assert(syncs==before);
+        wifiArenaSync(pa,n,0);assert(syncs==before+1);
+        wifiArenaFree(p+16);assert(wifiArenaMap(p,n,0)==pa);
+        wifiArenaFree(p);assert(!wifiArenaMap(p,1,0));
+        wifiArenaFree(p);
+    }
+    assert(gArena.pages.used==1 && !lock && native_wifi_stats[26]==1);
+}
+""")
+
+    def test_pools_enable_only_the_radio_and_buttons(self):
+        import board_io, system_ro
+        from test_board_io import base_args
+        base = base_args()
+        line = system_ro.performance_args(base,"io-pools")
+        self.assertEqual(line, system_ro.performance_args(base,"io-press")+" wifi=3")
+        self.assertLess(len(system_ro.native.SYSTEM_PREFIX + line), 1024)
+        flags = board_io.profile("io-pools")
+        self.assertFalse(flags["backlight"] or flags["sound"])
+        self.assertTrue(flags["wifi"] and flags["timed_lock"] and flags["queue_diagnostics"])

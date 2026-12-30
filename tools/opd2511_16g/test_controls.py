@@ -13,13 +13,14 @@ PANEL = "iceland/package/power/IcelandBacklight.cpp"
 WIFI = "iceland/package/wifi/IcelandWifiRuntime.cpp"
 
 
-def fixture(path, patch):
+def fixture(path, patch, *extra):
     with tempfile.TemporaryDirectory() as d:
         folder = Path(d)
         file = folder/path
         file.parent.mkdir(parents=True)
         file.write_bytes((BASE/path).read_bytes())
-        apply_patch(folder, "opd2511-16g/"+patch)
+        for item in (patch, *extra):
+            apply_patch(folder, "opd2511-16g/"+item)
         return file.read_text()
 
 

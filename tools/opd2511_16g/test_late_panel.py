@@ -61,7 +61,8 @@ int main() {
         for args in [("build", "--late-panel", "--board"), ("build", "--board", "--gpu-only"),
                      ("verify", "--controls", "--late-panel"), ("pack-io-light", "--controls"),
                      ("verify", "--late-panel", "--performance"), ("pack-io-live", "--late-panel"),
-                     ("pack-io-lock", "--board")]:
+                     ("pack-io-lock", "--board"), ("verify", "--interactive", "--controls"),
+                     ("pack-io-ready", "--interactive")]:
             result = subprocess.run([*cli, *args], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("select only one kernel for build or verify", result.stderr)

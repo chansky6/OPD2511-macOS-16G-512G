@@ -90,20 +90,47 @@ volatile unsigned opd_gpu_waiting = 0, opd_gpu_error = 0;
     return src
 
 
-def stage(work, gop):
+def retry_queue(src):
+    """Retry a deferred offer even if there is no longer a vsync subscriber."""
+    for old, new in (
+        ("if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;",
+         "if(!vsyncTimer || vsyncArmed || (!timedKickDeferred && !vsyncWanted()))return;"),
+        ("if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}", """if(!vsyncWanted()){
+            // The queue still owns a real, validated request. Do not notify a vsync
+            // client, retire the request or synthesize a frame here.
+            native_legacy_vsync_observed(2,vsyncHz);
+            if(timedKickDeferred){timedKickDeferred=false;kickSwapQueue();}
+            return;
+        }"""),
+        ("        kicking=false;\n    }\n    void kickOnce()",
+         "        kicking=false;\n        if(timedKickDeferred && !transferred)armVsync();\n    }\n    void kickOnce()"),
+    ):
+        require(src.count(old) == 1, "unexpected display timer")
+        src = src.replace(old, new)
+    return src
+
+
+def stage(work, gop, *, retry=False):
     source = gop / "NativeLegacyDisplay.cpp"
-    source.write_text(display(source.read_text()))
+    code = display(source.read_text())
+    source.write_text(retry_queue(code) if retry else code)
     header = Path(__file__).with_name("OpdGpuProgress.h")
     (work / "iceland/package" / header.name).write_bytes(header.read_bytes())
     apply_patch(work / "iceland", "opd2511-16g/gpu-only-watch.patch")
 
 
-def verify(base, kernel, *, paced=False):
+def verify(base, kernel, *, paced=False, retry=False):
     driver = kernel.parents[1] / "tree/build/native-legacy-display"
     source = (driver / "NativeLegacyDisplay.cpp").read_text()
     reference = base / "checkouts/UniXNU/drivers/GopFramebuffer"
     expected = display(subprocess.check_output(
         ["git", "-C", reference, "show", "HEAD:NativeLegacyDisplay.cpp"], text=True))
+    if retry:
+        expected = retry_queue(expected)
+    for start, stop in (("    void armVsync() {", "    void startVsync() {"),
+                        ("    void kickSwapQueue() override {", "    void kickOnce() {")):
+        require(source[source.index(start):source.index(stop)] ==
+                expected[expected.index(start):expected.index(stop)], "wrong GPU retry policy")
     begin, end = "    void kickOnce() {", "    // Hands the pending head"
     require(source[source.index(begin):source.index(end)] ==
             expected[expected.index(begin):expected.index(end)], "wrong GPU queue")

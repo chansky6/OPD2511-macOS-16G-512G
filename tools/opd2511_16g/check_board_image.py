@@ -41,7 +41,7 @@ def check_radio():
 
 
 def arguments(package):
-    return json.loads((package/"device/payload.h").read_text().split("#define XNU_ARGS ")[1])
+    return json.loads((package/"device/payload.h").read_text().split("#define XNU_ARGS ")[1].splitlines()[0])
 
 
 def check(mode):
@@ -53,6 +53,10 @@ def check(mode):
     board_io.inputs(k, mode)
     if mode in board_io.RADIO_MODES:
         check_radio()
+    if mode == "io-pools":
+        import radio_memory
+        for folder in (d/"virtual", d/"device", d.parent/"checkouts/iceland/package/wifi"):
+            require((folder/"OpdWifiRanges.h").read_text() == radio_memory.header(), "wrong Wi-Fi regions")
     report = json.loads((d/"report.json").read_text())
     app = (d/"device/esp/EFI/BOOT/BOOTAA64.EFI").read_bytes()
     img = (d/"device/temporary.img").read_bytes()
@@ -70,6 +74,10 @@ def check(mode):
     require(handoff.check_smp_tree(dt) == 8 and runtime[:len(dt)] == dt and app.count(dt) == 1
             and (d/"virtual.adt").read_bytes() == simulate.virtual_smp_adt(dt), "wrong hardware handoff")
     hdr = (d/"device/payload.h").read_text()
+    if mode in board_io.INTERACTIVE_MODES:
+        import dma_map
+        require(hdr.splitlines()[-1] == dma_map.survey_define() and report["board_dma"] is None,
+                "survey does not match reserved memory")
     sizes = {key: int(x,16) for key,x in re.findall(r"#define (\w+) (0x\w+?)ULL",hdr)}
     sys.path.insert(0,str(native.UDIR/"scripts"))
     from unixnu import ramdisk

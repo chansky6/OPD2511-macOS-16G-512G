@@ -32,10 +32,17 @@ PACED_BASE = ROOT / "out/opd2511-storage-read/system-gpu-paced"
 BOARD_BASE = ROOT / "out/opd2511-storage-read/system-board"
 LATE_BASE = BOARD_BASE.with_name("system-late-panel")
 CONTROL_BASE = BOARD_BASE.with_name("system-controls")
+INTERACTIVE_BASE = BOARD_BASE.with_name("system-interactive")
+TRACE_BASE = BOARD_BASE.with_name("system-trace")
+POOL_BASE = BOARD_BASE.with_name("system-pools")
 PACED_KERNEL = "2b70cd9fc9079ce38dc28ef65edbff03486a47fb55d959db7abef8f85871fdc7"
 GPU_ONLY_KERNEL = "396775010515c832f68c728bf2fb3f277c844ee94f8aa98a555fdd5850afb5dc"
 INPUT_KERNEL = "fe7156e4519fc0b6161006e9200cdf1d06e61d8b8d25bb479eae54b46bd23ae1"
 PERF_SHA = {
+    "io-pools": "ffbef5ee661a9fd425126442cd8141a85fab08fd38c8a8e81f6956f5e8bfa491",
+    "io-ready": "1f6999ac55daaeb9672256c3bf2575be544a6034ad2929b892d95f9552a1d2fe",
+    "io-wake": "77e0a0f04186cbd192ea49b95524f4fc9a0a6499ceffc8ad01ec01e1f0152a12",
+    "io-trace": "7dbc16dd10f73800003849c276241693b1f77b5f8881077c9a5873870bd3ae35",
     "smp": "59977e91da8c55c1edd5c72a21546197de3dd9a5170ff0b9839400be980ba167",
     "touch": "e88b55cea4b2e18515647a3258ecca9b198fa7c29c0da8fe6226d4e9b66fc56c",
     "touch-debug": "d1ea7741b36cb5958b134084dac939dfaa32a22d812506e513d319adef94b445",
@@ -155,7 +162,9 @@ def profile(adreno, extended, idle=False, session=False, performance=None):
                 **dict.fromkeys(PACED_MODES, PACED_BASE),
                 **dict.fromkeys(board_io.BOARD_MODES, BOARD_BASE),
                 **dict.fromkeys(board_io.LATE_MODES, LATE_BASE),
-                **dict.fromkeys(board_io.CONTROL_MODES, CONTROL_BASE)}.get(performance, PERF_BASE)
+                **dict.fromkeys(board_io.CONTROL_MODES, CONTROL_BASE),
+                **dict.fromkeys(board_io.INTERACTIVE_MODES, INTERACTIVE_BASE),
+                "io-trace": TRACE_BASE, "io-pools": POOL_BASE}.get(performance, PERF_BASE)
         return base / performance, PERF_SHA[performance], 900
     if session:
         require(adreno and not (extended or idle), "pick the 900-second Adreno session alone")
@@ -253,6 +262,11 @@ def validate(*, adreno=False, extended=False, idle=False, session=False, perform
 
 
 def boot(*, adreno=False, extended=False, idle=False, session=False, performance=None):
+    if performance in board_io.RADIO_MODES:
+        require(performance == "io-pools",
+                "Wi-Fi window absent from the OPD2511 EFI map; offline verification only")
+        from radio_memory import check_local
+        check_local()
     n = validate(adreno=adreno, extended=extended, idle=idle, session=session, performance=performance)
     package, sha, timer = profile(adreno, extended, idle, session, performance)
     panel = idle or session or bool(performance)

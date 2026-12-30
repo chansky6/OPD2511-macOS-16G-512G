@@ -20,7 +20,10 @@ HERE = Path(__file__).resolve().parent
 
 def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=False,
            performance=False, input_monitor=False, strict_gpu=False, gpu_paced=False, peripherals=False,
-           late_panel=False, controls=False):
+           late_panel=False, controls=False, interactive=False, trace_queue=False, pools=False):
+    require(not pools or trace_queue, "split Wi-Fi needs queue status")
+    require(not trace_queue or interactive, "queue diagnostics require the interactive kernel")
+    require(not interactive or controls, "interactive panel requires timed input")
     require(not controls or late_panel, "control fixes require the delayed panel kernel")
     require(not late_panel or peripherals, "late backlight needs board controls")
     require(not peripherals or gpu_paced, "peripherals require the proven GPU path")
@@ -85,7 +88,7 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                 apply_patch(gop, "opd2511-16g/gop-map-fallback.patch")
             if strict_gpu:
                 import gpu_only
-                gpu_only.stage(work, gop)
+                gpu_only.stage(work, gop, retry=trace_queue)
                 if gpu_paced:
                     apply_patch(work / "iceland", "opd2511-16g/gpu-status.patch")
                     extras.append("gpu-stop-screen.patch")
@@ -97,6 +100,12 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                     apply_patch(work/"iceland", "opd2511-16g/late-backlight.patch")
                     (power/"OpdPanel.h").write_bytes((HERE/"OpdPanel.h").read_bytes())
                     extras.append("desktop-ready.patch")
+                    if interactive:
+                        extras.append("radio-display.patch")
+                    if trace_queue:
+                        extras.append("queue-box.patch")
+                    if pools:
+                        extras.append("pool-display.patch")
             if input_monitor:
                 apply_patch(work / "iceland", "opd2511-16g/input-driver.patch")
                 extras.append("input-panel.patch")
@@ -114,6 +123,18 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
         board_firmware.stage(work)
         if controls:
             board_firmware.stage_controls(work)
+        if interactive:
+            require(rebuild.digest(power/"IcelandBacklight.cpp") ==
+                    "1a64e9e2460ddf71d0f76fca813e97565b1e4b73a7dc79c203e7fd46867b9cb8",
+                    "unexpected panel readback driver")
+            apply_patch(work, "opd2511-16g/interactive-panel.patch")
+            (power/"OpdInteractive.h").write_bytes((HERE/"OpdInteractive.h").read_bytes())
+        if trace_queue:
+            apply_patch(work/"iceland", "opd2511-16g/queue-driver.patch")
+        if pools:
+            import radio_memory
+            radio_memory.stage(work)
+            apply_patch(work/"iceland", "opd2511-16g/pool-status.patch")
     require(rebuild.compile_kernel(work, cache, edk) == base / RELATIVE_KERNEL, "wrong output")
 
 

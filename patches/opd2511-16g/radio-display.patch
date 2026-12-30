@@ -1,0 +1,25 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1393,11 +1393,17 @@
+         __atomic_load_n(&opd2511_ws_exit, __ATOMIC_RELAXED),
+         __atomic_load_n(&opd2511_ws_last, __ATOMIC_RELAXED));
+     (void)opd2511_screen_row(2, line);
+-    snprintf(line, sizeof(line), "LOGIN %u/%u  FINDER %u/%u  CLIENT %u",
+-        __atomic_load_n(&opd2511_login, __ATOMIC_RELAXED),
+-        __atomic_load_n(&opd2511_login_exits, __ATOMIC_RELAXED),
+-        __atomic_load_n(&opd2511_finder, __ATOMIC_RELAXED),
+-        __atomic_load_n(&opd2511_finder_exits, __ATOMIC_RELAXED), native_legacy_client_calls);
++    // Four decimal MiB base/size pairs, advisory only. Never used for allocation.
++    char wm[29] = {};
++    bool valid = PE_parse_boot_arg_str("wm", wm, sizeof(wm)) && wm[28] == 0;
++    for (unsigned i = 0; i < 28; ++i)
++        valid = valid && wm[i] >= '0' && wm[i] <= '9';
++    if (valid) {
++        snprintf(line, sizeof(line), "RAM %.4s+%.3s %.4s+%.3s %.4s+%.3s %.4s+%.3s",
++            wm, wm+4, wm+7, wm+11, wm+14, wm+18, wm+21, wm+25);
++    } else {
++        snprintf(line, sizeof(line), "RAM UNKNOWN");
++    }
+     (void)opd2511_screen_row(3, line);
+     snprintf(line, sizeof(line), "GPU COPY %u/%u  FAIL %u  SWAP %u",
+         (unsigned)native_gop_gpu_completions, (unsigned)native_gop_gpu_offers,
