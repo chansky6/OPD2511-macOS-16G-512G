@@ -1,0 +1,73 @@
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -21,7 +21,7 @@
+ #include "SparseDisk.h"
+ #include "PersistOverlay.h"
+ #include "DirectDisk.h"
+-#include "OpdVolatile.h"
++#include "OpdRamData.h"
+ 
+ extern "C" {
+ extern unsigned long gPhysBase, gPhysSize;
+@@ -36,6 +36,7 @@
+ volatile uint64_t native_ram_block_failures = 0;
+ volatile uint64_t native_ram_block_resident_bytes = 0;
+ volatile uint32_t native_ram_block_sparse = 0;
++volatile uint32_t opd_ram_cap, opd_ram_oom, opd_ram_reclaim, opd_ram_peak;
+ volatile uint32_t native_ram_block_seed_released = 0;   // pages of the loader's packed seed returned to the VM
+ uint8_t native_ram_block_seed_sha256[32];
+ // Optional persistence of the changed pages through a board-provided store window (see PersistOverlay.h). All weak: a build
+@@ -77,7 +78,7 @@
+   bool online = false;
+   RamSparseDisk sparse = {};
+   // This board uses the immutable seed and a bounded, volatile page table.
+-  OpdVolatile ramChanges;
++  OpdRamData ramChanges;
+   SeedDisk big = {};
+   bool isBig = false;
+   uint8_t seedHash[32] = {};
+@@ -351,6 +352,27 @@
+   bool start(IOService *) override;
+   void stop(IOService *) override;
+   void free() override;
++  // Called only under gate. Peak and reclaimed count the overlay only, in MiB.
++  void publishData() const {
++    __atomic_store_n(&native_ram_block_resident_bytes, big.resident + ramChanges.used, __ATOMIC_RELAXED);
++    __atomic_store_n(&opd_ram_cap, ramChanges.capped, __ATOMIC_RELAXED);
++    __atomic_store_n(&opd_ram_oom, ramChanges.no_memory, __ATOMIC_RELAXED);
++    __atomic_store_n(&opd_ram_peak, (uint32_t)(ramChanges.peak >> 20), __ATOMIC_RELAXED);
++    __atomic_store_n(&opd_ram_reclaim, (uint32_t)(ramChanges.reclaimed >> 8), __ATOMIC_RELAXED);
++  }
++  IOReturn doUnmap(IOBlockStorageDeviceExtent *extents, UInt32 count, IOStorageUnmapOptions options) override {
++    if (!gate) return kIOReturnNotReady;
++    if (options) return kIOReturnUnsupported;
++    IOLockLock(gate);
++    IOReturn result = kIOReturnUnsupported;
++    if (!online) result = kIOReturnNotReady;
++    else if (isBig && !direct && !overlay.active) {
++      result = ramChanges.discard(big, extents, count) ? kIOReturnSuccess : kIOReturnBadArgument;
++      publishData();
++    }
++    IOLockUnlock(gate);
++    return result;
++  }
+   IOReturn doEjectMedia() override { return kIOReturnUnsupported; }
+   IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
+   UInt32 doGetFormatCapacities(UInt64 *, UInt32) const override { return 0; }
+@@ -412,6 +434,7 @@
+           !PE_parse_boot_argn("opd-root-ro", &ro, sizeof(ro)) || ro != 1 ||
+           !PE_parse_boot_argn("data-persist", &persist, sizeof(persist)) || persist != 0) return false;
+       IOLog("OPD2511: volatile Data 64 GiB, RAM only\n");
++      IOLog("OPD2511: reclaimable RAM Data, limit 2048 MiB\\n");
+       uint64_t nonzero=0;
+       if(!seedCountNonzero(memory,bytes,&nonzero))return false;
+       big.bytes=logical;big.capacity=nonzero;
+@@ -517,7 +540,7 @@
+   if(isBig && !direct) {
+     bool write = buffer->getDirection() == kIODirectionOut;
+     actual = ramChanges.transfer(big, buffer, write, block * 512, bytes, noMemory);
+-    native_ram_block_resident_bytes = big.resident + ramChanges.used;
++    publishData();
+     __atomic_fetch_add(write ? &native_ram_block_writes : &native_ram_block_reads, 1, __ATOMIC_RELAXED);
+     IOReturn result = actual == bytes ? kIOReturnSuccess : noMemory ? kIOReturnNoMemory : kIOReturnIOError;
+     if (result) __atomic_fetch_add(&native_ram_block_failures, 1, __ATOMIC_RELAXED);

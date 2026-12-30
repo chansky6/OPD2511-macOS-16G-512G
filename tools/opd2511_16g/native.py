@@ -154,6 +154,9 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         expected.update(("adsp=2", "audio=3"))
     require((mode is None or mode in board_io.BOARD_MODES) and extra == expected,
             "driver options do not match reserved RAM")
+    compressor = [w for w in line.split() if w.partition("=")[0] == "vm_compressor"]
+    require(compressor == (["vm_compressor=2"] if mode == "io-data" else []),
+            "unexpected VM swap configuration")
     survey = [w for w in line.split() if w.partition("=")[0] in {"bgo", "wm"}]
     require(survey == (list(board_io.INTERACTIVE_ARGS) if mode in board_io.INTERACTIVE_MODES else []),
             "unexpected interactive panel or map placeholder")

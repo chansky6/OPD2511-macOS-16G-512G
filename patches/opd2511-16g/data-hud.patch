@@ -1,0 +1,30 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1358,6 +1358,9 @@
+ 
+ // Session counters are observational. They must not arm the radio or alter login.
+ extern volatile uint64_t native_ram_block_resident_bytes, native_ram_block_failures;
++extern volatile uint32_t opd_ram_cap, opd_ram_oom, opd_ram_reclaim, opd_ram_peak;
++extern unsigned int vm_swapfile_total_segs_used, vm_page_free_count;
++extern uint64_t compressed_swap_chunk_size;
+ static unsigned opd_setup[2], opd_sysui[2], opd_control[2];
+ static void
+ opd_session_note(const char *name, bool start)
+@@ -1481,9 +1484,14 @@
+         snprintf(lines[0], sizeof(lines[0]), "ALIVE %u WIN %u/%u DOCK %u/%u FINDER %u/%u",
+             elapsed, opd2511_ws, opd2511_ws_exit, opd2511_docks, opd2511_dock_exits,
+             opd2511_finder, opd2511_finder_exits);
+-        snprintf(lines[1], sizeof(lines[1]), "RAW %u HID %u WAIT %u TIMEOUT %u",
+-            (unsigned)native_touch_seq/2, (unsigned)native_touch_hid_reports,
+-            (unsigned)native_gop_wait_stats[0], (unsigned)native_legacy_swap_timeouts);
++        // Free pages only, not reclaimable caches. SW is VM swap, not graphics swaps.
++        uint64_t swap_bytes = (uint64_t)__atomic_load_n(&vm_swapfile_total_segs_used, __ATOMIC_RELAXED) *
++            __atomic_load_n(&compressed_swap_chunk_size, __ATOMIC_RELAXED);
++        uint64_t free_bytes = (uint64_t)__atomic_load_n(&vm_page_free_count, __ATOMIC_RELAXED) * PAGE_SIZE;
++        snprintf(lines[1], sizeof(lines[1]), "DATA %u CAP%u OOM%u SW%u FREE%u R%u",
++            __atomic_load_n(&opd_ram_peak, __ATOMIC_RELAXED), __atomic_load_n(&opd_ram_cap, __ATOMIC_RELAXED),
++            __atomic_load_n(&opd_ram_oom, __ATOMIC_RELAXED), (unsigned)(swap_bytes >> 20),
++            (unsigned)(free_bytes >> 20), __atomic_load_n(&opd_ram_reclaim, __ATOMIC_RELAXED));
+         snprintf(lines[2], sizeof(lines[2]), "SWAP %u GPU %u RET %u P%u R%u W%u",
+             native_legacy_swap_accepted_count, (unsigned)done, native_legacy_retirement_calls,
+             (unsigned)opd_gpu_waiting, native_legacy_swap_rejected_count, native_legacy_rej_reason);

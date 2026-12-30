@@ -33,6 +33,7 @@ CHECKS = (
     "test_interactive.InteractiveTests.test_windowserver_control_changes_only_one_option",
     "test_queue.CounterTests",
     "test_peach.PeachTests",
+    "test_ram_data.RamDataTests",
     "test_radio_memory.PoolTests",
     "test_radio_memory.ArenaTests",
     "test_display.DisplayTests",

@@ -21,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=False,
            performance=False, input_monitor=False, strict_gpu=False, gpu_paced=False, peripherals=False,
            late_panel=False, controls=False, interactive=False, trace_queue=False, pools=False,
-           cancel_guard=False, session_status=False, peach_radio=False):
+           cancel_guard=False, session_status=False, peach_radio=False, ram_data=False):
+    require(not ram_data or peach_radio, "RAM Data trial requires the staged WCN7860 profile")
     require(not peach_radio or session_status, "Peach requires staged radio diagnostics")
     require(not session_status or (pools and cancel_guard), "session counters require staged radio")
     require(not cancel_guard or trace_queue, "guarded queue requires retries")
@@ -58,6 +59,9 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                 "847e7207056bd9d2b93543b43cc272fdf6ebf57d", "unverified RamBlock")
         apply_patch(ram, "opd2511-16g/volatile-data.patch")
         (ram / "OpdVolatile.h").write_bytes((HERE / "OpdVolatile.h").read_bytes())
+        if ram_data:
+            apply_patch(ram, "opd2511-16g/ram-data.patch")
+            (ram / "OpdRamData.h").write_bytes((HERE / "OpdRamData.h").read_bytes())
         config = work / "iceland/configs/iceland_macos_defconfig"
         flag = "CONFIG_XNU_OWNER_DATA_MOUNT="
         text = config.read_text()
@@ -116,6 +120,8 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                                 extras.append("session-status.patch")
                                 if peach_radio:
                                     extras.append("peach-hud.patch")
+                                    if ram_data:
+                                        extras.append("data-hud.patch")
             if input_monitor:
                 apply_patch(work / "iceland", "opd2511-16g/input-driver.patch")
                 extras.append("input-panel.patch")

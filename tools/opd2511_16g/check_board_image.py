@@ -110,7 +110,7 @@ def check(mode):
                  if row.endswith(" __ZN12_GLOBAL__N_16gArenaE")]
         require(len(arena) == 1, "missing or ambiguous Wi-Fi arena")
         radio_memory.check_mapped(kernel, arena[0] - native.VA)
-        if mode == "io-peach":
+        if mode in board_io.PEACH_MODES:
             import peach
             peach.check_kernel(k, stream[:len(kernel)], native.VA)
     table = json.loads((d/"runtime/layout.json").read_text())

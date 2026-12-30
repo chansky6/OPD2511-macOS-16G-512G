@@ -29,8 +29,8 @@ def stage(kernel, folder, *, system=False, boot_cpu_only=False, gpu_convert=Fals
     require(not gpu_cached or gpu_convert, "GPU cache needs conversion")
     require(not gpu_convert or (system and not boot_cpu_only), "GPU conversion needs the SMP system")
     if system:
-        from system_ro import verify
-        verify(kernel)
+        from system_ro import verify_profile
+        verify_profile(kernel, board_mode, monitor=bool(board_mode), panel=bool(board_mode))
     else:
         build.verify_kernel(kernel)
     root_image.runtime()

@@ -120,9 +120,11 @@ class LaunchTests(unittest.TestCase):
             ("io-fit", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
             ("io-stage", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
             ("io-session", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-data", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
             ("io-peach", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
         ):
             board = dict(buttons, performance=name, temporary=launch.PERF_SHA[name],
+                         ram_data_limit_bytes=(2 if name == "io-data" else 1) << 30,
                          controls=board_io.profile(name), kernel=board_io.kernel_sha(name),
                          board_dma=address, compression=compression, dma="0xc5000000")
             launch.check_package(board, adreno=True, performance=name)
@@ -142,9 +144,9 @@ class LaunchTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         launch.check_package(dict(board, controls=board_io.profile("io-trace")),
                                              adreno=True, performance=name)
-                if name in ("io-pools", "io-fit", "io-stage", "io-session", "io-peach"):
+                if name in ("io-pools", "io-fit", "io-stage", "io-session", "io-peach", "io-data"):
                     expected = {"io-stage": launch.STAGE_BASE, "io-session": launch.SESSION_BASE,
-                                "io-peach": launch.PEACH_BASE}.get(name, launch.POOL_BASE)
+                                "io-peach": launch.PEACH_BASE, "io-data": launch.DATA_BASE}.get(name, launch.POOL_BASE)
                     with self.assertRaises(ValueError):
                         launch.check_package(dict(board, compression="efi" if name != "io-pools" else "lzma"),
                                              adreno=True, performance=name)
@@ -163,7 +165,13 @@ class LaunchTests(unittest.TestCase):
                                    dict(temporary=launch.PERF_SHA["io-session"])):
                         with self.assertRaises(ValueError):
                             launch.check_package(dict(board, **change), adreno=True, performance=name)
-                if name in ("io-stage", "io-session", "io-peach"):
+                if name == "io-data":
+                    self.assertEqual(board["controls"], board_io.profile("io-peach"))
+                    for change in (dict(ram_data_limit_bytes=1 << 30), dict(kernel=board_io.PEACH_KERNEL),
+                                   dict(temporary=launch.PERF_SHA["io-peach"])):
+                        with self.assertRaises(ValueError):
+                            launch.check_package(dict(board, **change), adreno=True, performance=name)
+                if name in ("io-stage", "io-session", "io-peach", "io-data"):
                     self.assertTrue(board["controls"]["manual_radio"] and board["controls"]["cancel_guard"])
                     self.assertFalse(board["controls"]["sound"] or board["controls"]["backlight"])
                     for change in (dict(controls=board_io.profile("io-fit")),

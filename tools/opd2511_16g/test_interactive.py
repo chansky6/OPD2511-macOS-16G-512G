@@ -49,7 +49,7 @@ int main() {
 """)
 
     def test_known_bad_radio_address_is_offline_only(self):
-        for mode in ("io-radio","io-live","io-wifi","io-combo","io-pools","io-fit","io-stage","io-session"):
+        for mode in ("io-radio","io-live","io-wifi","io-combo","io-pools","io-fit","io-stage","io-session","io-peach"):
             with self.subTest(mode=mode), patch.object(launch, "validate") as validate, \
                     patch.object(launch, "inspect", side_effect=AssertionError("opened device")):
                 with self.assertRaisesRegex(ValueError,"EFI"):

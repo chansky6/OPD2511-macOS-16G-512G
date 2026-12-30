@@ -6,7 +6,8 @@ from prepare import require
 
 LATE_MODES = ("io-late", "io-live")
 INTERACTIVE_MODES = ("io-ready", "io-wake", "io-trace", "io-guard")
-SESSION_RADIO = ("io-session", "io-peach")
+PEACH_MODES = ("io-peach", "io-data")
+SESSION_RADIO = ("io-session", *PEACH_MODES)
 MANUAL_RADIO = ("io-stage", *SESSION_RADIO)
 SPLIT_RADIO = ("io-pools", "io-fit", *MANUAL_RADIO)
 CANCEL_MODES = ("io-guard", *MANUAL_RADIO)
@@ -22,6 +23,7 @@ TRACE_KERNEL = "9645a85e45adb6ff755aad3307d35d38eb30ee19c57753dd2004bdb92e31e4b7
 CANCEL_KERNEL = "7dbe3921603a41b65710df5450dbf4ecc18b262a2f96bc07ef4387d004cd7927"
 POOL_KERNEL = "2e8e2ab0dc7a09a6cf707ec5de0c72cfec26a6239f67b9fa19e9175f3b90b05f"
 SESSION_KERNEL = "b2d8b3ee181370253f58195ea64f2ebb07040da07d3badb5c65bfa20fa9a7d30"
+DATA_KERNEL = "81374ef6567f51e9883374f26d4a41d8ff320d48b08a763d9a8fde75ae270815"
 PEACH_KERNEL = "99c4bf8c6d15497da8574df0f3e4d9fc81f4efb5b06a3dd2b3c75dfc9d346967"
 STAGE_KERNEL = "1ab828b04ad804c1ebae460848bdce76963fdc4ccd5e7abd5dbf85929dd1c195"
 LATE_KERNEL = "00fdcb83c165d10ba0ac712ed81948d6cea768a82fd10b0db762d37b3690e95f"
@@ -35,6 +37,10 @@ BUTTONS = dict(keys=["power", "volume_up", "volume_down"], backlight=["KTZ8869",
                platform_sleep=False)
 
 
+def data_limit(mode):
+    return (2 if mode == "io-data" else 1) << 30
+
+
 def compression(mode):
     return "lzma" if mode in ("io-audio", "io-fit", *MANUAL_RADIO) else "efi"
 
@@ -43,6 +49,8 @@ def kernel_sha(mode):
     require(mode in BOARD_MODES, "unknown board kernel")
     if mode == "io-guard":
         return CANCEL_KERNEL
+    if mode == "io-data":
+        return DATA_KERNEL
     if mode == "io-peach":
         return PEACH_KERNEL
     if mode == "io-session":
@@ -94,7 +102,7 @@ def profile(mode):
             out.update(manual_radio=True, three_finger_status=True)
         if mode in SESSION_RADIO:
             out.update(session_status=True)
-        if mode == "io-peach":
+        if mode in PEACH_MODES:
             out.update(wifi_chip="WCN7860 hw2.0", wifi_pci="17cb:110e", qdss_after_aux=True)
         return out
     return dict(BUTTONS, backlight=[]) if mode == "io-buttons" else dict(BUTTONS)
@@ -104,7 +112,7 @@ def configure(words, mode):
     require(mode in MODES, "unknown peripheral mode")
     require(not any(w.partition("=")[0] in {
         "buttons", "buttons-sleep", "backlight", "backlight-control", "battery", "wifi",
-        "wifi-aj", "audio", "adsp", "usb", "usb-host", "bt", "cpufreq", "oplock", "wm", "bgo"} for w in words),
+        "wifi-aj", "audio", "adsp", "usb", "usb-host", "bt", "cpufreq", "oplock", "wm", "bgo", "vm_compressor"} for w in words),
         "unexpected board options")
     require({"svooc=0", "usb-pd-9v=0", "platform-sleep=0", "opd-root-ro=1", "data-persist=0",
              "fb-gpu=1", "offline-legacy-cpu-present=0", "offline-hid-input=1", "touch-hid=1",
@@ -120,6 +128,9 @@ def configure(words, mode):
             words = ["ca-free-wakeup=0" if w == "ca-free-wakeup=1" else w for w in words]
         if mode in RADIO_MODES:
             add.append("wifi=3")
+        if mode == "io-data":
+            # The VM volume is on the volatile Data disk. Keep compression in RAM.
+            add.append("vm_compressor=2")
         if mode == "io-audio":
             add.extend(["adsp=2", "audio=3"])
         return [w for w in words if w not in UNUSED] + list(CONTROLS[:2]) + ["oplock=1"] + add
