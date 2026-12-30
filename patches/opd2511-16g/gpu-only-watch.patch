@@ -1,0 +1,32 @@
+--- a/package/IcelandSourceStorage.cpp
++++ b/package/IcelandSourceStorage.cpp
+@@ -94,6 +94,13 @@
+     return (uint64_t)rd_le32(p) | ((uint64_t)rd_le32(p + 4) << 32);
+ }
+ 
++#include "OpdGpuProgress.h"
++extern "C" {
++extern volatile unsigned opd_gpu_waiting, opd_gpu_error;
++extern volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions;
++extern volatile uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
++}
++
+ static void heartbeat_tick(thread_call_param_t, thread_call_param_t)
+ {
+     g_hb_ticks++;
+@@ -113,6 +120,15 @@
+         }
+     }
+ 
++    static OpdGpuProgress progress = {};
++    if (g_auto_reboot_secs && progress.stalled(elapsed, opd_gpu_waiting != 0,
++            native_gop_gpu_offers, native_gop_gpu_completions,
++            opd_gpu_error || native_gop_gpu_failures || native_gop_gpu_abandoned) &&
++            (!g_ufs_io_lock || IOLockTryLock(g_ufs_io_lock))) {
++        opd2513_psci_reset_now("GPU ONLY STOP");
++        if (g_ufs_io_lock) IOLockUnlock(g_ufs_io_lock);
++        return;
++    }
+     if (g_auto_reboot_secs > 0 && elapsed >= g_auto_reboot_secs) {
+         bool locked = (!g_ufs_io_lock || IOLockTryLock(g_ufs_io_lock));
+         opd2513_psci_reset_now("auto-reboot-timeout");

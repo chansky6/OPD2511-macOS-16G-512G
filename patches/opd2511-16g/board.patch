@@ -1,0 +1,346 @@
+--- a/board.toml
++++ b/board.toml
+@@ -5,15 +5,11 @@
+ soc = "SM8850P"
+ soc_source = "sm8850"
+ os_profile = "macos-27.3-26C5035r"
+-description = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 12 GB RAM + 256 GB UFS, 3392x2400) on iceland reference board support"
++description = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 16 GB RAM + 512 GB UFS, 3392x2400) on iceland reference board support"
+ kit = "iceland"
+ 
+-[userdata]
+-# Dedicated non-overlapping 300.000 GiB UniXNU partition (sda16 "unixnu", verified post-reboot 2026-12-01).
+-# Android 16 userdata (sda15) cleanly occupies LBA 4444908..45801215 (157.762 GiB); rawdump (sda11) is 49736..115271.
+-first_lba = 45801216
+-last_lba = 124444415
+-lba_bytes = 4096
++# Offline profile. Android owns the entire disk including its last usable block.
++# No [userdata] section: image creation must refuse an implicit Android target.
+ 
+ [components]
+ # Phase 1-2 core bring-up components registered in upstream UniXNU components.toml.
+@@ -57,9 +53,9 @@
+ include_dirs = ["soc:dts"]
+ 
+ [firmware]
+-config = "iceland"
+-dsc = "Platforms/OnePlus/icelandPkg/iceland.dsc"
+-fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
++config = "opd2511"
++dsc = "Platforms/OPPO/opd2511Pkg/opd2511.dsc"
++fd = "Build/opd2511Pkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+ submodules = [
+   "Common/Mu",
+   "Common/Mu_OEM_Sample",
+@@ -68,6 +64,7 @@
+ ]
+ packages = [
+   "{uefi}",
++  "{uefi}/Platforms/OPPO",
+   "{uefi}/Platforms/OnePlus",
+   "{tree}/package",
+   "{tree}/drivers/DarwinBoot",
+@@ -85,10 +82,10 @@
+ ENABLE_SECUREBOOT = "0"
+ MEMORY_PROTECTION = "TRUE"
+ SHIP_MODE = "FALSE"
+-DEVICE_MODEL = "iceland"
++DEVICE_MODEL = "opd2511"
+ BUILDID_STRING = "iceland-macos"
+ OPD2513_UFS_AUTOREBOOT = "0"
+-OPD2513_WDT_SELFTEST = "1"
++OPD2513_WDT_SELFTEST = "0"
+ 
+ [adt.product.string]
+ "artwork-display-gamut" = "sRGB"
+@@ -129,7 +126,10 @@
+   "use_contiguous_hint=0",
+   "interrupt-masked-debug-mode=0",
+   "sched_preemption_disable_debug_mode=0",
+-  "opd2513-panic-reboot=1",
++  "svooc=0",
++  "window-auto=0",
++  "outside-bs=0",
++  "outside-splash-tail=0",
+ ]
+ 
+ [payload.adt]
+@@ -140,20 +140,22 @@
+ owned_memory_excluded_ranges = 64
+ loader_inputs = true
+ owned_memory_outside_ranges = 64
+-# Fixed Low-DDR DMA arenas used by board drivers (must NOT be adopted by XNU VM)
++owned_memory_floor = "0x8d0000000"
++# Exclude the DXE heap and the low DDR driver DMA arenas from XNU VM.
+ owned_memory_outside_reserved = [
++  "0x8c0000000:0x10000000",
+   "0xac000000:0x00100000", # IcelandAudioProbe kLowDmaPa (64 KiB 32-bit DMA)
+   "0xb0000000:0x08000000", # IcelandWifiRuntime kWifiDmaPa (128 MiB Peach DMA arena)
+ ]
+ packed_data_ramdisk = true
+-persistent_data = true
++persistent_data = false
+ 
+ [payload.runtime]
+ tool = "scripts/build-boot-runtime.py"
+ target = "macos27"
+ build = "26C5035r"
+ data_seed_tool = "scripts/make-macos-data-seed.py"
+-data_gib = 128
++data_gib = 64
+ skip_setup = true
+ boot_shims = true
+ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+@@ -163,9 +165,3 @@
+ 
+ [package.defconfig]
+ "macos-27.3-26C5035r" = "iceland_macos_defconfig"
+-
+-[bootimg.image]
+-# OPD2511 96 MiB boot_b: the UniXNURamDiskDxe in uefi-iceland decodes the
+-# UNXNFAT1 1 MiB Tiano-compressed payload container (ramdisk.py uefi-chunks).
+-# A raw 200 MiB FAT payload makes a 211 MiB boot.img that cannot fit boot_b.
+-ramdisk_compression = "uefi-chunks"
+--- a/dts/iceland.dts
++++ b/dts/iceland.dts
+@@ -1,25 +1,13 @@
+ /dts-v1/;
+ /include/ "sm8850.dtsi"
+ 
+-/*
+- * OPPO Pad 5 Pro (OPD2511 / OP6546L1, SM8850P, 12 GB RAM + 256 GB UFS) on macOS 27.3
+- * Minimal OPD2511 adaptation of the iceland reference board DTS.
+- *
+- * OPD2511-local evidence (evidence/device-dt.txt + evidence/device-iomem-cmdline.txt, 2026-12-16):
+- *   - Model: Qualcomm Technologies, Inc. Canoe MTP,iceland (OPD2511; iceland-reference suffix -O removed)
+- *   - RAM: 12 GB (MemTotal 11,716,172 kB; high clean System RAM 0x08_c0000000..0x0a_ffdbefff)
+- *   - High DRAM window used for ADT handoff: 8 GiB 0x08_c0000000..0x0a_ffffffff
+- *     (top ~64 MiB left outside the window; board.toml owned_memory_size stays 0x180000000 = 6 GiB)
+- *   - compatible intentionally retains oneplus,opd2513 / oneplus,iceland first so the
+- *     existing iceland board drivers keep matching; model/description identify OPD2511.
+- *   - Panel: dual-DSI XN251_P_D_A0024_vid (3392x2400 @ 120 Hz, KTZ8869 backlight)
+- *   - Splash FB: cont_splash_region @ 0xfc800000, size 0x2b00000 (43 MiB)
+- *   - Touch: novatek,nf_nt36536 on 1a80000.spi (qupv3_4_geni_se@1ac0000)
++/* OPD2511 / OP6546L1, SM8850P, 16 GB RAM and 512 GB storage.
++ * Retain the legacy iceland compatibility strings for the shared drivers.
+  */
+ 
+ / {
+-	model = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, 12 GB + 256 GB)";
+-	compatible = "oneplus,opd2513", "oneplus,iceland", "qcom,canoep-mtp", "qcom,canoep", "qcom,canoe";
++	model = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, 16 GB + 512 GB)";
++	compatible = "oppo,opd2511", "oneplus,opd2513", "oneplus,iceland", "qcom,canoep-mtp", "qcom,canoep", "qcom,canoe";
+ 
+ 	chosen {
+ 		stdout-path = "/soc@0/serial@a9c000:115200n8";
+@@ -40,17 +28,10 @@
+ 		status = "okay";
+ 	};
+ 
+-	/*
+-	 * OPD2511 primary contiguous clean DRAM window for UniXNU ADT handoff: 8 GiB.
+-	 * OPD2511-local evidence/device-dt.txt memory reg shows high System RAM to 0x0affdbefff
+-	 * (12 GB SKU; MemTotal 11,716,172 kB), so the reference 12 GiB window is reduced to
+-	 * 0x08c0000000..0x0affffffff, leaving the top ~64 MiB as margin.
+-	 * Low DDR banks are adopted via DarwinBoot outside-memory ranges; board.toml
+-	 * owned_memory_size remains 0x180000000 (6 GiB).
+-	 */
+-	memory@8c0000000 {
++	/* 8 GiB between the reserved DXE heap and the firmware workspace. */
++	memory@8d0000000 {
+ 		device_type = "memory";
+-		reg = <0x08 0xc0000000 0x02 0x00000000>;
++		reg = <0x08 0xd0000000 0x02 0x00000000>;
+ 	};
+ 
+ 	reserved-memory {
+@@ -166,11 +147,11 @@
+ };
+ 
+ &ufsphy_mem {
+-	status = "okay";
++	status = "disabled";
+ };
+ 
+ &ufshc {
+-	status = "okay";
++	status = "disabled";
+ };
+ 
+ /* Phase 6 full-peripheral ADT export: enable and name the SM8850P GPU/GMU/SMMU hardware nodes. */
+--- a/configs/iceland_macos_defconfig
++++ b/configs/iceland_macos_defconfig
+@@ -1,4 +1,4 @@
+-# OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P) macOS 27.3 (arm64e) defconfig
++# OPPO Pad 5 Pro (OPD2511, 16/512, offline) macOS 27.3 (arm64e) defconfig
+ CONFIG_XNU_BUILD_ARCHIVES=y
+ CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+ CONFIG_XNU_SOURCE_CORECRYPTO14=y
+@@ -9,7 +9,7 @@
+ CONFIG_XNU_ARMCPU=y
+ CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+ CONFIG_XNU_TRUST_CACHE_RUNTIME=y
+-# Phase 3.2 + Phase 5: SM8850P UFS 4.1 SourceStorage (OS, SystemOS, App) + persistent Data overlay
++# Phase 3.2 + Phase 5: SM8850P UFS 4.1 SourceStorage (OS, SystemOS, App) interfaces only, UFS I/O disabled
+ CONFIG_XNU_NATIVE_UFS=y
+ CONFIG_XNU_SOURCE_STORAGE=y
+ CONFIG_XNU_NATIVE_RAM_BLOCK=y
+@@ -19,8 +19,8 @@
+ CONFIG_XNU_OWNER_CACHE_STARTUP=y
+ CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+ CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+-CONFIG_XNU_OWNER_DATA_MOUNT=y
+-# Bound to first-install APFS Data seed (inputs/data.dbr, sha256 9fba507ce30d7054...)
++CONFIG_XNU_OWNER_DATA_MOUNT=n
++# Bound to first-install APFS Data seed (Phase 7, 64 GiB)
+ CONFIG_XNU_OWNER_DATA_VOLUME_UUID="0D5A03BA-A045-4978-B6C0-F38FEBD8EC96"
+ # Phase 6: 3392x2400 GOP NativeLegacyDisplay + AppleKeyStoreState + SoftwareAES
+ CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+--- a/patches/xnu-12377/series
++++ b/patches/xnu-12377/series
+@@ -12,3 +12,5 @@
+ iceland-arm64e-ptmf-workloop.patch
+ iceland-ufs-part-read.patch
+ iceland-wifi-dma-normal-nc.patch
++opd2511-no-ufs.patch
++opd2511-before-vfs.patch
+--- a/package/audio/build_audio.py
++++ b/package/audio/build_audio.py
+@@ -66,7 +66,7 @@
+             cmd.append(val)
+         i += 1
+     cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+-            '-Wno-unused-but-set-global', *inc_flags]
++            *inc_flags]
+     run(cmd, cwd=bsd_rec['directory'])
+     objs.append(fw_o)
+ 
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -406,8 +406,7 @@
+         pNowNs, pBootNs, pBusyDelayUs, _disable_preemption, _enable_preemption
+     };
+     static const struct nw_wifi_events ev = {
+-        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+-        nullptr /* rx_packet_ex: optional HW-checksum RX callback, unused on this board */
++        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
+     };
+     nw_wifi_set_platform(&plat);
+     nw_wifi_set_events(&ev);
+--- a/package/wifi/IcelandWifiNet.cpp
++++ b/package/wifi/IcelandWifiNet.cpp
+@@ -497,8 +497,7 @@
+ }
+ int flat_read(void *context, size_t offset, void *destination, size_t length) { memcpy(destination, static_cast<uint8_t *>(context) + offset, length); return 0; }
+ void on_rx(const uint8_t *eth, size_t length) { on_rx_packet(const_cast<uint8_t *>(eth), length, flat_read); }
+-const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update,
+-                                        nullptr /* rx_packet_ex: optional HW-checksum RX callback, unused on this board */ };
++const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update };
+ 
+ // ---- the interface ----
+ int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }
+@@ -682,10 +681,10 @@
+         // Names the networks (WifiScan.h): what airportd sends for a saved network it counts as hidden. The names stay in out.raw,
+         // behind the channels read.
+         const uint32_t copied = SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
+-        static_assert(0x900 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
+-                      0x900 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
++        static_assert(0x600 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
++                      0x600 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
+         if (copy_in(rq, out.raw, copied)) return EFAULT;
+-        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x900);
++        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x600);
+         const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
+         const int bad = sheng_wifi_scan_multiple_parse(out.raw, held, names);
+         if (!bad) frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT, SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz);
+--- a/package/build-iceland-adreno840.py
++++ b/package/build-iceland-adreno840.py
+@@ -1,10 +1,10 @@
+ #!/usr/bin/env python3
+-"""Build pure UniXNU Adreno 840 (SM8850P) kernel GPU driver archive for OPD2513 macOS 27.3 (26C5035r, arm64e).
++"""Build pure UniXNU Adreno 840 (SM8850P) kernel GPU driver archive for OPD2511 macOS 27.3 (26C5035r, arm64e).
+ 
+ Produces build/adreno740/libAdreno740.a consumed by build-xnu-4k-baseline.sh when CONFIG_XNU_NATIVE_ADRENO=y.
+ Uses ONLY clean upstream UniXNU kits (ArmSmmu4K, AdrenoFirmware, AdrenoPM4), drivers/Adreno740 core,
+ staged AGXAccelerator bound against IOGraphicsFamily IOAccelerator (26C5035r), A8XX register overrides,
+-and verified OPD2513 gen80200 firmware blobs.
++and verified OPD2511 gen80200 firmware blobs.
+ """
+ import argparse
+ import hashlib
+@@ -17,12 +17,12 @@
+ 
+ DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
+ 
+-# SHA-256 pins are the OPD2511 real-device firmware from inputs/gpu-fw (handoff/phase1_firmware_manifest.txt).
++# SHA-256 pins are the OPD2511 real-device firmware from inputs/gpu-fw (OPD2511_16.0.10.500(CN01)).
+ EXPECTED_FIRMWARE = {
+-    'iceland_gmu_firmware': ('gen80200_gmu.bin', '259c6a9f3b59333da4d99a966dc313853b571989b35022464ceb38e9aaef4e8c'),
+-    'iceland_sqe_firmware': ('gen80200_sqe.fw', 'cc4d416207c3a3553d5def208c77abcd50d7cf7948a12045247160a6600e65a9'),
+-    'iceland_aqe_firmware': ('gen80200_aqe.fw', 'e5c3ac2a5e2faf3a240479caf17c4c8d41a33a52786022d2cba0e4de411003a1'),
+-    'iceland_zap_firmware': ('gen80200_zap.mbn', 'feefc05b38573f16ee9d862ffbd5c92a4a1a4e0b35baeff120763792ab2f73bb'),
++    'iceland_gmu_firmware': ('gen80200_gmu.bin', '7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8'),
++    'iceland_sqe_firmware': ('gen80200_sqe.fw', '1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d'),
++    'iceland_aqe_firmware': ('gen80200_aqe.fw', 'ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68'),
++    'iceland_zap_firmware': ('gen80200_zap.mbn', '06ddc8c99e533ee1bfb018369157c0368088caa6d90b9a4ec75df1d59e6b8067'),
+ }
+ 
+ 
+@@ -207,7 +207,7 @@
+             i += 1
+         cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier',
+                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
+-                '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global', '-Wno-overloaded-virtual',
++                '-Wno-missing-designated-field-initializers', '-Wno-overloaded-virtual',
+                 *common_includes, *extra]
+         run(cmd, cwd=rec['directory'])
+ 
+@@ -242,7 +242,7 @@
+ 
+     objects = []
+ 
+-    # 1. Embed verified OPD2513 gen80200 GPU firmware blobs
++    # 1. Embed verified OPD2511 gen80200 GPU firmware blobs
+     fw_asm = ['\t.section __DATA,__const\n']
+     for sym, (fname, expected_sha) in EXPECTED_FIRMWARE.items():
+         fpath = fw_dir / fname
+@@ -357,7 +357,7 @@
+     archive = out / 'libAdreno740.a'
+     archive.unlink(missing_ok=True)
+     run(['xcrun', 'ar', 'rcs', str(archive), *map(str, objects)])
+-    print(f'SUCCESS Adreno840 (OPD2513 pure UniXNU): {len(objects)} objects -> {archive} ({archive.stat().st_size} B)')
++    print(f'SUCCESS Adreno840 (OPD2511 pure UniXNU): {len(objects)} objects -> {archive} ({archive.stat().st_size} B)')
+ 
+ 
+ if __name__ == '__main__':
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -226,7 +226,7 @@
+                 cmd.append(val)
+             i += 1
+         cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+-                '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global',
++                '-Wno-missing-designated-field-initializers',
+                 '-I', str(tree / '.cache/xnu-work/osfmk'), *extra]
+         run(cmd, cwd=c_rec['directory'])
+ 
+@@ -250,7 +250,7 @@
+             i += 1
+         cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier',
+                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
+-                '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global',
++                '-Wno-missing-designated-field-initializers',
+                 '-I', str(tree / '.cache/xnu-work/osfmk'), *extra]
+         run(cmd, cwd=rec['directory'])
+ 
+--- a/package/build-iceland-source-storage.py
++++ b/package/build-iceland-source-storage.py
+@@ -153,7 +153,7 @@
+         '-I', str(ramblock_cpp.parent),
+         '-I', str(tree / '.cache/xnu-work/osfmk'),
+     ]
+-    flags = ['-include', str(osx_hdr), '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global']
++    flags = ['-include', str(osx_hdr), '-Wno-missing-designated-field-initializers']
+     for env_key, def_name in (
+         ('UNIXNU_ROOT_OS_UUID', 'ICELAND_OS_VOLUME_UUID'),
+         ('UNIXNU_ROOT_OS_SHA256', 'ICELAND_OS_IMAGE_SHA256'),

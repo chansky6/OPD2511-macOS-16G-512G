@@ -1,0 +1,195 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -288,9 +288,14 @@
+ static uint64_t opd_guard_hb = 0;
+ static bool opd_utrl_configured = false;
+ /* The block/storage/logging interfaces stay offline. Only the BSD checkpoint
+- * can arm the one-shot READ(10) operation below. */
++ * can arm the temporary wake and GPT read below. */
+ #include "opd2511_gpt_read.h"
+ static bool opd2511_reader = false;
++static bool opd2511_woke;
++static const char *opd2511_stage = "MAP";
++static uint32_t opd2511_ver, opd2511_hcs, opd2511_hce, opd2511_mcq, opd2511_is, opd2511_dbr;
++static int opd2511_tur, opd2511_ssu;
++static char opd2511_status[80];
+ static const bool opd2511_offline = true;
+ static bool opd_gpt_verified = false;
+ static bool opd_unixnu_verified = false;
+@@ -582,7 +587,11 @@
+ static int
+ opd_ufs_scsi(uint8_t lun, const uint8_t *cdb, size_t cdb_len, uint32_t dir, uint32_t dma_off, uint32_t data_len)
+ {
+-	if (!opd2511_reader || !gpt_command(lun, cdb, cdb_len, dir, dma_off, data_len)) {
++	if (!opd2511_reader) return -1;
++	if (ufs_active(lun, cdb, cdb_len, dir, dma_off, data_len)) {
++		if (opd2511_woke) return -1;
++		opd2511_woke = true;
++	} else if (!gpt_command(lun, cdb, cdb_len, dir, dma_off, data_len)) {
+ 		return -1;
+ 	}
+ 	if (dir == 1) {
+@@ -686,9 +695,18 @@
+ 	uint32_t hcs = opd_rd(OPD_REG_HCS);
+ 	uint32_t hce = opd_rd(OPD_REG_HCE);
+ 	uint32_t mcq = (ver >= 0x400U) ? opd_rd(OPD_REG_MEM_CFG) : 0U;
+-	if (!(hce & 1U) || !(hcs & OPD_HCS_DP) || (mcq & 1U) || opd_rd(OPD_REG_UTRLDBR)) {
+-		return false;
+-	}
++	opd2511_ver = ver;
++	opd2511_hce = hce;
++	opd2511_hcs = hcs;
++	opd2511_mcq = mcq;
++	opd2511_dbr = opd_rd(OPD_REG_UTRLDBR);
++	opd2511_is = opd_rd(OPD_REG_IS);
++	if (ver != 0x400U) { opd2511_stage = "VERSION"; return false; }
++	if (!(hce & 1U)) { opd2511_stage = "HOST OFF"; return false; }
++	if (!(hcs & OPD_HCS_DP)) { opd2511_stage = "NO DEVICE"; return false; }
++	if (mcq & 1U) { opd2511_stage = "MCQ MODE"; return false; }
++	if (opd2511_dbr) { opd2511_stage = "BUSY"; return false; }
++	opd2511_stage = "QUEUE";
+ 
+ 	uint64_t utrl_pa = OPD_DMA_PHYS_BASE + OPD_DMA_UTRL_OFF;
+ 	uint64_t cur_ba = ((uint64_t)opd_rd(OPD_REG_UTRLBAU) << 32) | opd_rd(OPD_REG_UTRLBA);
+@@ -706,23 +724,29 @@
+ 		opd_udelay(500);
+ 		opd_utrl_configured = true;
+ 
++		if (!(opd_rd(OPD_REG_UTRLRSR) & 1U)) return false;
++		opd2511_stage = "NOT READY";
+ 		uint8_t tur[6] = {0};
+-		int st = opd_ufs_scsi(0, tur, 6, 0, 0, 0);
+-		if (st != 0) {
++		uint8_t ssu[6] = {0x1b, 0, 0, 0, 0x10, 0};
++		bool asleep = (opd2511_is & OPD_IS_UHES) && !(opd2511_is & OPD_IS_UHXS);
++		if (!asleep) {
++			opd2511_tur = opd_ufs_scsi(0, tur, 6, 0, 0, 0);
++			if (!opd2511_tur) return true;
++		}
++		if (opd_rd(OPD_REG_UTRLDBR)) { opd2511_stage = "TUR TIMEOUT"; return false; }
++		if (!opd2511_woke) {
+ 			opd_ufs_hiber_exit();
+ 			opd_udelay(2000);
+-			for (unsigned tries = 0; tries < 5; tries++) {
+-				opd_udelay(10000);
+-				st = opd_ufs_scsi(0, tur, 6, 0, 0, 0);
+-				if (st == 0) {
+-					break;
+-				}
+-			}
+-			if (st != 0) {
+-				opd_utrl_configured = false;
+-				return false;
+-			}
+-		}
++			opd2511_ssu = opd_ufs_scsi(OPD_WLUN_UFS_DEVICE, ssu, 6, 0, 0, 0);
++		}
++		for (unsigned tries = 0; tries < 5; tries++) {
++			if (opd_rd(OPD_REG_UTRLDBR)) { opd2511_stage = "WAKE TIMEOUT"; return false; }
++			opd_udelay(20000);
++			opd2511_tur = opd_ufs_scsi(0, tur, 6, 0, 0, 0);
++			if (!opd2511_tur) return true;
++		}
++		opd_utrl_configured = false;
++		return false;
+ 	}
+ 	return true;
+ }
+@@ -1300,10 +1324,10 @@
+ 
+ extern uint64_t max_mem; extern unsigned int ml_get_cpu_count(void);
+ extern void IOSleep(unsigned int);
+-extern void opd2511_report_panel(const char *, const char *, bool, unsigned);
+-
+-/* This routine is called once with SMP off. No write, sync, log or power-change
+- * commands. The controller is used only after the EFI loader reserved the exact
++extern void opd2511_report_panel(const char *, const char *, bool, unsigned, const char *);
++
++/* This routine is called once with SMP off. At most one ACTIVE request.
++ * No write, sync, or persistent log commands. The controller is used only after the EFI loader reserved the exact
+  * DMA pages. CRC values describe the stock OPD2511 GPT, not an install target. */
+ static unsigned __attribute__((noinline))
+ opd2511_check_gpt(void)
+@@ -1315,10 +1339,11 @@
+     DTEntry node;
+     const void *method = NULL;
+     unsigned length = 0;
+-    uint32_t request = 0;
++    uint32_t request = 0, active = 0;
+     if (SecureDTLookupEntry(NULL, "/psci", &node) != kSuccess ||
+         SecureDTGetProperty(node, "method", &method, &length) != kSuccess ||
+         !method || length != 4 ||
++        !PE_parse_boot_argn("opd-active", &active, sizeof(active)) || active != 1 ||
+         !PE_parse_boot_argn("opd-gpt-read", &request, sizeof(request)) || request != 1)
+         return 0;
+     if (!memcmp(method, "hvc", 4)) return 2; /* QEMU. Never touch SM8850 MMIO. */
+@@ -1372,16 +1397,18 @@
+     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(after));
+     const bool timer_ok = hz > 0 && after > before;
+     unsigned result = (ram_ok && timer_ok && opd_pac_ok) ? opd2511_check_gpt() : 0;
+-    const char *message = result==1 ? "GPT PASS    Both copies matched" :
+-        result==2 ? "Simulator    UFS skipped" :
+-        result==3 ? "UFS NOT READY" : result==4 ? "UFS READ FAILED" :
++    const char *message = result==1 ? "GPT PASS" :
++        result==2 ? "SIMULATION" :
++        result==3 ? opd2511_stage : result==4 ? "UFS READ FAILED" :
+         result==5 ? "GPT MISMATCH" : "PRECHECK FAILED";
+     snprintf(details,sizeof(details),"%s",message);
+-    snprintf(checks,sizeof(checks),"RAM %s    Clock %s    PAC %s    Read only",
+-        ram_ok?"PASS":"FAIL",timer_ok?"PASS":"FAIL",opd_pac_ok?"PASS":"FAIL");
++    snprintf(checks,sizeof(checks),"V %x  E %x  H %x  M %x  B %x",
++        opd2511_ver,opd2511_hce,opd2511_hcs,opd2511_mcq,opd2511_dbr);
++    snprintf(opd2511_status,sizeof(opd2511_status),"I %x  T %x  A %x  W %u",
++        opd2511_is,(unsigned)-opd2511_tur,(unsigned)-opd2511_ssu,(unsigned)opd2511_woke);
+     kprintf("OPD2511 RAM-DIAG: BSD init reached before VFS\n%s\n%s\n",details,checks);
+     for (unsigned s=12; s; --s) {
+-        opd2511_report_panel(details,checks,result==1 || result==2,s);
++        opd2511_report_panel(details,checks,result==1 || result==2,s,opd2511_status);
+         IOSleep(1000);
+     }
+     /* PSCI SYSTEM_RESET through the conduit named by this boot's device tree. */
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -128,7 +128,7 @@
+ 
+ /* Draw only through the virtual framebuffer already mapped by XNU's video console.
+  * No MMIO mappings, display engine programming, disk or firmware calls. */
+-void opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds);
++void opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds, const char *status);
+ 
+ static void
+ opd2511_rect(unsigned left, unsigned top, unsigned width, unsigned height, uint32_t color)
+@@ -154,24 +154,21 @@
+ }
+ 
+ void
+-opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds)
++opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds, const char *status)
+ {
+     if (!vm_initialized || !gc_initialized || vinfo.v_baseaddr < VM_MIN_KERNEL_ADDRESS ||
+         vinfo.v_width != 3392 || vinfo.v_height != 2400 || vinfo.v_depth != 32 ||
+         vinfo.v_rowbytes < 3392*4 || vinfo.v_rowbytes > 4096*4 || (vinfo.v_rowbytes & 3)) return;
+     const uint32_t fg = 0x00f0f4fd, soft=0x00b9cde0, accent=pass?0x0053ddba:0x00ffb874;
+     const uint32_t bg=0x00101d2d;
+-    if (seconds==12) {
+-        opd2511_rect(0,0,3392,2400,bg);
+-        opd2511_rect(292,336,200,20,accent);
+-        opd2511_line(292,428,6,"OPPO PAD 5 PRO    /    OPD2511",soft);
+-        opd2511_line(292,645,12,"XNU storage check",fg);
+-        opd2511_line(292,949,6,"arm64e   /   XNU 12377.121.6   /   BSD init reached",accent);
+-        opd2511_line(292,1192,8,details,fg);
+-        opd2511_line(292,1338,5,checks,fg);
+-        opd2511_line(292,1532,5,"GPT read only. No volumes mounted.",soft);
+-        opd2511_line(292,1824,5,"Restart requested at end of countdown",soft);
+-    }
++    if (seconds==12) opd2511_rect(0,0,3392,2400,bg);
++    opd2511_rect(1170,310,2170,1300,bg);
++    opd2511_rect(1250,408,200,20,accent);
++    opd2511_line(1250,510,6,"OPD2511  /  XNU storage check",soft);
++    opd2511_line(1250,810,11,details,accent);
++    opd2511_line(1250,1110,4,checks,fg);
++    opd2511_line(1250,1250,4,status,fg);
++    opd2511_line(1250,1440,4,"GPT read only   /   No volumes mounted",soft);
+     char timer[6] = { (char)('0'+seconds/10), (char)('0'+seconds%10), ' ', 's', 0, 0 };
+     opd2511_rect(2760,1800,340,134,bg);
+     opd2511_line(2760,1800,7,timer,fg);

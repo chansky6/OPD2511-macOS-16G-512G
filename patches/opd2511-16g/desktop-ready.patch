@@ -1,0 +1,29 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1345,6 +1345,17 @@
+ extern volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions;
+ extern volatile uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
+ static unsigned opd2511_ws, opd2511_login, opd2511_finder, opd2511_ws_exit, opd2511_ws_last;
++static unsigned opd2511_docks, opd2511_dock_exits;
++bool opd2511_panel_desktop(void);
++bool
++opd2511_panel_desktop(void)
++{
++    return __atomic_load_n(&opd2511_ws, __ATOMIC_ACQUIRE) >
++               __atomic_load_n(&opd2511_ws_exit, __ATOMIC_ACQUIRE) &&
++           __atomic_load_n(&opd2511_docks, __ATOMIC_ACQUIRE) >
++               __atomic_load_n(&opd2511_dock_exits, __ATOMIC_ACQUIRE);
++}
++
+ void opd2511_gui_proc(const char *, bool, unsigned);
+ 
+ void
+@@ -1358,6 +1369,8 @@
+         }
+     } else if (!strcmp(name, "loginwindow")) {
+         __atomic_fetch_add(start ? &opd2511_login : &opd2511_login_exits, 1, __ATOMIC_RELAXED);
++    } else if (!strcmp(name, "Dock")) {
++        __atomic_fetch_add(start ? &opd2511_docks : &opd2511_dock_exits, 1, __ATOMIC_RELEASE);
+     } else if (!strcmp(name, "Finder")) {
+         __atomic_fetch_add(start ? &opd2511_finder : &opd2511_finder_exits, 1, __ATOMIC_RELAXED);
+     }

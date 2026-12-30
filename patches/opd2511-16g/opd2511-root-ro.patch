@@ -1,0 +1,167 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -291,6 +291,9 @@
+  * can arm the temporary wake and GPT read below. */
+ #include "opd2511_gpt_read.h"
+ static bool opd2511_reader = false;
++static bool opd2511_layout_ok;
++static unsigned opd2511_observation;
++static unsigned opd2511_check_gpt(void);
+ static bool opd2511_woke;
+ static const char *opd2511_stage = "MAP";
+ static uint32_t opd2511_ver, opd2511_hcs, opd2511_hce, opd2511_mcq, opd2511_is, opd2511_dbr;
+@@ -600,7 +603,8 @@
+ 	if (ufs_active(lun, cdb, cdb_len, dir, dma_off, data_len)) {
+ 		if (opd2511_woke) return -1;
+ 		opd2511_woke = true;
+-	} else if (!gpt_command(lun, cdb, cdb_len, dir, dma_off, data_len)) {
++	} else if (!gpt_command(lun, cdb, cdb_len, dir, dma_off, data_len) &&
++	           !root_read_ok(opd2511_layout_ok, lun, cdb, cdb_len, dir, dma_off, data_len)) {
+ 		return -1;
+ 	}
+ 	if (dir == 1) {
+@@ -715,6 +719,9 @@
+ 	if (!(hcs & OPD_HCS_DP)) { opd2511_stage = "NO DEVICE"; return false; }
+ 	if (mcq & 1U) { opd2511_stage = "MCQ MODE"; return false; }
+ 	if (opd2511_dbr) { opd2511_stage = "BUSY"; return false; }
++	if (opd_utrl_configured && (opd_rd(OPD_REG_UTRLRSR) & 1U) &&
++	    opd_rd(OPD_REG_UTRLBA) == OPD_DMA_PHYS_BASE && !opd_rd(OPD_REG_UTRLBAU))
++		return !(opd2511_is & 0x70804U);
+ 	opd2511_stage = "TX QUERY";
+ 	if (!opd2511_uic_request(false)) return false;
+ 	int action = link_action(opd_rd(OPD_REG_HCS), opd_rd(OPD_REG_IS), opd_rd(OPD_REG_UTRLDBR), opd2511_lane);
+@@ -896,21 +903,9 @@
+ int
+ opd_ufs_unixnu_init(uint64_t *out_first_lba, uint64_t *out_last_lba)
+ {
+-	if (opd2511_offline) {
+-		return -1;
+-	}
+-	opd_hw_acquire(false);
+-	bool ok = opd_ufs_ensure_ready_locked();
+-	if (ok && !opd_unixnu_verified) {
+-		(void)opd_verify_gpt_locked();
+-	}
+-	ok = ok && opd_unixnu_verified;
++	if (opd2511_check_gpt() != 1 || !opd_unixnu_verified) return -1;
+ 	uint64_t first_lba = opd_unixnu_first_lba;
+ 	uint64_t last_lba = opd_unixnu_last_lba;
+-	opd_hw_release();
+-	if (!ok) {
+-		return -1;
+-	}
+ 	if (out_first_lba) *out_first_lba = first_lba;
+ 	if (out_last_lba) *out_last_lba = last_lba;
+ 	return 0;
+@@ -932,10 +927,8 @@
+ int
+ opd_ufs_unixnu_read(uint64_t rel_lba, uint32_t sectors, void *dst)
+ {
+-	if (opd2511_offline) {
+-		return -1;
+-	}
+-	uint64_t total = opd_unixnu_sectors();
++	if (!opd2511_layout_ok || !opd2511_reader) return -1;
++	uint64_t total = 4264192ULL;
+ 	uint64_t first_lba = opd_unixnu_first_lba;
+ 	if (!opd_unixnu_verified || !dst || sectors == 0 || total == 0 ||
+ 	    rel_lba >= total || (uint64_t)sectors > total - rel_lba) {
+@@ -1349,14 +1342,14 @@
+ 
+ /* This routine is called once with SMP off. At most one ACTIVE request.
+  * No write, sync, or persistent log commands. The controller is used only after the EFI loader reserved the exact
+- * DMA pages. CRC values describe the stock OPD2511 GPT, not an install target. */
++ * DMA pages. Both complete GPT copies and the full SHNGROOT header must match.
++ * A missing partition is an ordinary diagnostic return, never a fallback to userdata. */
+ static unsigned __attribute__((noinline))
+ opd2511_check_gpt(void)
+ {
+-    static const uint32_t checks[] = {
+-        0x8b3c1444, 0x8f4a75bb, 0xedb65099, 0xc71c0011, 0xc71c0011, 0xc71c0011,
+-        0xedb65099, 0xc71c0011, 0xc71c0011, 0xc71c0011, 0x867509c4
+-    };
++    uint32_t root = 0;
++    if (!PE_parse_boot_argn("opd-root-ro", &root, sizeof(root)) || root != 1) return 0;
++    if (opd2511_observation) return opd2511_observation;
+     DTEntry node;
+     const void *method = NULL;
+     unsigned length = 0;
+@@ -1367,11 +1360,15 @@
+         !PE_parse_boot_argn("opd-active", &active, sizeof(active)) || active != 1 ||
+         !PE_parse_boot_argn("opd-gpt-read", &request, sizeof(request)) || request != 1)
+         return 0;
+-    if (!memcmp(method, "hvc", 4)) return 2; /* QEMU. Never touch SM8850 MMIO. */
++    if (!memcmp(method, "hvc", 4)) return opd2511_observation = 2; /* QEMU. Never touch SM8850 MMIO. */
+     if (memcmp(method, "smc", 4) || opd2511_reader || opd_guard_va || opd_dma_va ||
+         opd_ufshc || opd_utrl_configured) return 0;
+     unsigned result = 3;
+     opd_hw_acquire(false);
++    if (opd2511_observation) {
++        opd_hw_release();
++        return opd2511_observation;
++    }
+     opd2511_reader = true;
+     if (!opd_ufs_ensure_ready_locked()) goto done;
+     for (unsigned i=0; i<11; ++i) {
+@@ -1380,17 +1377,22 @@
+             result = 4;
+             goto done;
+         }
+-        uint32_t crc = 0xffffffffU;
+-        for (unsigned j=0; j<4096; ++j) {
+-            crc ^= opd_hdr_staging[j];
+-            for (unsigned k=0; k<8; ++k)
+-                crc = (crc>>1) ^ (0xedb88320U & (0U-(crc&1U)));
+-        }
+-        if (~crc != checks[i]) {
++        uint8_t tail = 0;
++        for (unsigned j=2048; j<4096; ++j) tail |= opd_hdr_staging[j];
++        if (tail || bcmp(opd_hdr_staging, opd2511_target + 2048U*i, 2048)) {
+             result = 5;
+             goto done;
+         }
+     }
++    opd2511_layout_ok = true;
++    if (opd_ufs_read10(99278592ULL, 1, opd_hdr_staging) != 0 ||
++        bcmp(opd_hdr_staging, opd2511_manifest, 4096)) {
++        result = 6;
++        goto done;
++    }
++    opd_unixnu_first_lba = 99278592ULL;
++    opd_unixnu_last_lba = 124444415ULL;
++    opd_unixnu_verified = true;
+     result = 1;
+ done:
+     if (opd_ufshc) {
+@@ -1399,7 +1401,11 @@
+         if (opd_utrl_configured && opd_dma_va)
+             opd2511_ocs = *(volatile uint32_t *)(opd_dma_va + 8) & 0xffU;
+     }
+-    opd2511_reader = false;
++    opd2511_observation = result;
++    if (result != 1) {
++        opd2511_reader = false;
++        opd2511_layout_ok = false;
++    }
+     opd_hw_release();
+     return result;
+ }
+@@ -1427,7 +1433,7 @@
+     const char *message = result==1 ? "GPT PASS" :
+         result==2 ? "SIMULATION" :
+         result==3 ? opd2511_stage : result==4 ? "UFS READ FAILED" :
+-        result==5 ? "GPT MISMATCH" : "PRECHECK FAILED";
++        result==5 ? "NO TARGET GPT" : result==6 ? "NO ROOT IMAGE" : "PRECHECK FAILED";
+     snprintf(details,sizeof(details),"%s",message);
+     snprintf(checks,sizeof(checks),"TX %x  U %x  I %x  End %x  Q %x  O %x",
+         opd2511_lane,opd2511_uic,opd2511_is,opd2511_after,opd2511_pending,opd2511_ocs);
+@@ -1458,7 +1464,8 @@
+ void
+ opd2513_bsd_checkpoint(void)
+ {
+-	opd2511_stop_before_vfs();
++	if (opd2511_check_gpt() != 1 || !opd_unixnu_verified || !opd2511_layout_ok)
++		opd2511_stop_before_vfs();
+ 	uint32_t ufs_test = 0;
+ 	opd_guardian_ping();
+ 	opd_cp_append("stage=BSD_INIT\n");

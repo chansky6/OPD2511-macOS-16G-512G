@@ -1,0 +1,30 @@
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -480,10 +480,8 @@
+     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);return memory?memory->getLength():0;
+ }
+ extern "C" {char boot_progress_ext[8][48];}
+-extern "C" int boot_progress_prepare_scanout(void) {return 1;}
+ extern "C" void boot_progress_cancel_scanout(void) {}
+ extern "C" void boot_progress_stage(const char *) {}
+-extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,unsigned) {return 0;}
+ /* Non-weak DPU/peripheral fallback stubs (Mach-O XnuPrelink rejects weak-def chained imports).
+  * Remove each iceland_*_probe stub as its real driver archive is added. */
+ extern "C" uint32_t native_ufs_dpu_map(unsigned,const uint64_t *,unsigned) {return 0;}
+--- a/package/adreno840/IcelandGpuPower.cpp
++++ b/package/adreno840/IcelandGpuPower.cpp
+@@ -1378,6 +1378,14 @@
+ }
+ }  // namespace
+ 
++// Read the driver's status only. Never touch MMIO from the display sampler.
++extern "C" void opd2511_gpu_state(unsigned *step, unsigned *registered, unsigned *opens, unsigned *fatal) {
++    *step = gM10.step;
++    *registered = gMetal.registered;
++    *opens = native_adreno_metal_diag.opens;
++    *fatal = gIrqFatalStatus;
++}
++
+ extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]) {
+     if (!out) return;
+     out[0] = gIrqCount;

@@ -1,0 +1,45 @@
+--- a/package/IcelandSourceStorage.cpp
++++ b/package/IcelandSourceStorage.cpp
+@@ -98,6 +98,10 @@
+ #include "OpdGpuProgress.h"
+ extern "C" {
+ extern volatile unsigned opd_gpu_waiting, opd_gpu_error;
++extern volatile uint32_t native_gop_ready, native_legacy_formats[10];
++extern volatile uint64_t native_gop_wait_stats[7];
++extern volatile uint32_t native_legacy_swap_accepted_count, native_legacy_swap_rejected_count;
++extern void opd2511_gpu_stop_screen(const char *, const char *);
+ extern volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions;
+ extern volatile uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
+ }
+@@ -121,10 +125,28 @@
+     }
+ 
+     static OpdGpuProgress progress = {};
+-    if (g_auto_reboot_secs && progress.stalled(elapsed, opd_gpu_waiting != 0,
++    static unsigned stopped = 0;
++    if (g_auto_reboot_secs && !stopped && progress.stalled(elapsed, opd_gpu_waiting != 0,
+             native_gop_gpu_offers, native_gop_gpu_completions,
+-            opd_gpu_error || native_gop_gpu_failures || native_gop_gpu_abandoned) &&
+-            (!g_ufs_io_lock || IOLockTryLock(g_ufs_io_lock))) {
++            opd_gpu_error || native_gop_gpu_failures || native_gop_gpu_abandoned)) {
++        stopped=elapsed;
++        if (!opd_gpu_error) opd_gpu_error=opd_gpu_waiting?0xe1u:0xe2u;
++    }
++    // Terminal status only, never a desktop frame. Do not touch a buffer still in GPU use.
++    if (stopped && elapsed==stopped+1 &&
++        native_gop_gpu_offers==native_gop_gpu_completions+native_gop_gpu_failures &&
++        !native_gop_gpu_abandoned && !native_gop_gpu_completions) {
++        char line[80], detail[80];
++        snprintf(line, sizeof line, "GPU STOP %x  READY %u  WAIT %u  OFFER %u",
++            opd_gpu_error, native_gop_ready, (unsigned)native_gop_wait_stats[0],
++            (unsigned)native_gop_gpu_offers);
++        snprintf(detail, sizeof detail, "SWAP %u REJECT %u BGRA %u HALF %u FAIL %u",
++            native_legacy_swap_accepted_count, native_legacy_swap_rejected_count,
++            native_legacy_formats[0]+native_legacy_formats[1], native_legacy_formats[2],
++            (unsigned)native_gop_gpu_failures);
++        opd2511_gpu_stop_screen(line, detail);
++    }
++    if (stopped && elapsed-stopped>=18 && (!g_ufs_io_lock || IOLockTryLock(g_ufs_io_lock))) {
+         opd2513_psci_reset_now("GPU ONLY STOP");
+         if (g_ufs_io_lock) IOLockUnlock(g_ufs_io_lock);
+         return;

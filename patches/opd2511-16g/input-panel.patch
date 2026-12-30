@@ -1,0 +1,87 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -166,6 +166,17 @@
+ void opd2511_idle_end(void);
+ static unsigned opd2511_idle_panel;
+ static uint64_t opd2511_anchor_pa;
++static unsigned opd2511_input_enabled;
++void opd2511_input_overlay(const char *, const char *);
++void
++opd2511_input_overlay(const char *line, const char *gui)
++{
++    if (__atomic_load_n(&opd2511_input_enabled, __ATOMIC_ACQUIRE) &&
++        opd_screen_input(&opd2511_screen, native_legacy_gop_virtual == opd2511_screen.va &&
++                         native_legacy_gop_physical == opd2511_anchor_pa, line, gui, iso_font)) {
++        __asm__ volatile("dsb sy" ::: "memory");
++    }
++}
+ 
+ int
+ boot_progress_pulse_anchor(uintptr_t va, uint64_t length, unsigned width,
+@@ -182,6 +193,10 @@
+     if (!opd_screen_bind(&opd2511_screen, va, native_legacy_gop_physical,
+         length, width, height, stride)) return 0;
+     opd2511_anchor_pa = native_legacy_gop_physical;
++    unsigned input = 0;
++    if (!gpu && !direct && !scanout &&
++        PE_parse_boot_argn("opd-input", &input, sizeof(input)) && input == 1)
++        __atomic_store_n(&opd2511_input_enabled, 1, __ATOMIC_RELEASE);
+     unsigned idle = 0;
+     if (PE_parse_boot_argn("opd-idle", &idle, sizeof(idle)) && idle == 1)
+         __atomic_store_n(&opd2511_idle_panel, 1, __ATOMIC_RELEASE);
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1346,6 +1346,36 @@
+ extern volatile uint64_t native_gop_gpu_failures, native_gop_gpu_abandoned;
+ static unsigned opd2511_ws, opd2511_login, opd2511_finder, opd2511_ws_exit, opd2511_ws_last;
+ void opd2511_gui_proc(const char *, bool, unsigned);
++static unsigned opd2511_dock, opd2511_dock_exits;
++extern volatile uint32_t opd2511_touch_step, native_touch_seq, native_touch_hid_reports, native_hid_stage;
++extern volatile int native_hid_input_results[8];
++extern void opd2511_input_overlay(const char *, const char *);
++void opd2511_input_frame(void);
++
++static void
++opd2511_input_stats(char *line, size_t size)
++{
++    snprintf(line, size, "TOUCH %u RAW %u HID %u/%d SENT %u RC %x",
++        opd2511_touch_step, (native_touch_seq / 2) % 10000, native_hid_stage,
++        native_hid_input_results[3], native_touch_hid_reports % 10000,
++        (unsigned)native_hid_input_results[6]);
++}
++
++void
++opd2511_input_frame(void)
++{
++    if (opd2511_observation != 1) return;
++    char line[80], gui[80];
++    opd2511_input_stats(line, sizeof(line));
++    snprintf(gui, sizeof(gui), "WIN %u/%u FINDER %u/%u DOCK %u/%u FRAME %u",
++        __atomic_load_n(&opd2511_ws, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_ws_exit, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_finder, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_finder_exits, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_dock, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_dock_exits, __ATOMIC_RELAXED), native_legacy_transfer_calls);
++    opd2511_input_overlay(line, gui);
++}
+ 
+ void
+ opd2511_gui_proc(const char *name, bool start, unsigned status)
+@@ -1358,6 +1388,8 @@
+         }
+     } else if (!strcmp(name, "loginwindow")) {
+         __atomic_fetch_add(start ? &opd2511_login : &opd2511_login_exits, 1, __ATOMIC_RELAXED);
++    } else if (!strcmp(name, "Dock")) {
++        __atomic_fetch_add(start ? &opd2511_dock : &opd2511_dock_exits, 1, __ATOMIC_RELAXED);
+     } else if (!strcmp(name, "Finder")) {
+         __atomic_fetch_add(start ? &opd2511_finder : &opd2511_finder_exits, 1, __ATOMIC_RELAXED);
+     }
+@@ -1390,6 +1422,7 @@
+         (unsigned)native_gop_gpu_completions, (unsigned)native_gop_gpu_offers,
+         (unsigned)(native_gop_gpu_failures + native_gop_gpu_abandoned),
+         native_legacy_swap_accepted_count);
++    if (opd2511_touch_step || native_hid_stage) opd2511_input_stats(line, sizeof(line));
+     (void)opd2511_screen_row(4, line);
+ }
+ 

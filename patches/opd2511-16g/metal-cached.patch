@@ -1,0 +1,130 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -666,23 +666,38 @@
+         return R"MSL(
+ #include <metal_stdlib>
+ using namespace metal;
++// Only the GPU draws the optional four-digit frame number and last frame time.
++inline uint opd_meter(uint2 xy, uint width, constant uint *digits, uint pixel) {
++    if (width < 352u || xy.y < 112u || xy.y >= 168u ||
++        xy.x < width - 344u || xy.x >= width - 24u || digits[0] == 0u) return pixel;
++    const uint x = xy.x - (width - 344u), y = xy.y - 112u;
++    const uint cell = x / 40u;
++    const uint col = (x % 40u) / 8u, row = y / 8u;
++    if (col >= 1u && col <= 3u && row >= 1u && row <= 5u) {
++        const uint bit = 14u - ((row - 1u) * 3u + col - 1u);
++        if ((digits[cell] >> bit) & 1u) return cell < 4u ? 0xff52ffc0u : 0xffffcc58u;
++    }
++    return 0xff111620u;
++}
+ kernel void opd_scanout_bgra(device const uint *src [[buffer(0)]],
+                              device uint *dst [[buffer(1)]],
+                              constant uint4 &layout [[buffer(2)]],
++                             constant uint *digits [[buffer(3)]],
+                              uint2 xy [[thread_position_in_grid]]) {
+     if (xy.x >= layout.x || xy.y >= layout.y) return;
+-    dst[xy.y * layout.w + xy.x] = src[xy.y * layout.z + xy.x] | 0xff000000u;
++    dst[xy.y * layout.w + xy.x] = opd_meter(xy, layout.x, digits, src[xy.y * layout.z + xy.x] | 0xff000000u);
+ }
+ kernel void opd_scanout_half(device const uint *src [[buffer(0)]],
+                              device uint *dst [[buffer(1)]],
+                              constant uint4 &layout [[buffer(2)]],
+-                             device const uint *codes [[buffer(3)]],
++                             constant uint *digits [[buffer(3)]],
++                             device const uint *codes [[buffer(4)]],
+                              uint2 xy [[thread_position_in_grid]]) {
+     if (xy.x >= layout.x || xy.y >= layout.y) return;
+     const uint i = xy.y * layout.z + 2u * xy.x;
+     const uint rg = src[i], ba = src[i+1];
+-    dst[xy.y * layout.w + xy.x] = 0xff000000u | (codes[rg & 65535u] << 16u)
+-                                  | (codes[rg >> 16u] << 8u) | codes[ba & 65535u];
++    dst[xy.y * layout.w + xy.x] = opd_meter(xy, layout.x, digits, 0xff000000u | (codes[rg & 65535u] << 16u)
++                                  | (codes[rg >> 16u] << 8u) | codes[ba & 65535u]);
+ }
+ )MSL";
+     }
+@@ -717,6 +732,55 @@
+         return kOk;
+     }
+ 
++    // NativeGOPPresenter keeps six mappings by LRU. Keep only the last
++    // four successful imports, scoped to this connection and serving thread.
++    struct Imported {
++        uint32_t mapping;
++        uint64_t base, bytes, used;
++        id<MTLBuffer> buffer;
++    };
++    Imported imports_[4] = {};
++    uint64_t clock_ = 0;
++    bool meter_ = false;
++
++    id<MTLBuffer> sourceFor(const Swap &swap, uint64_t length) {
++        Imported *victim = imports_;
++        for (auto &entry : imports_) {
++            if (!swap.reserved) entry = {};
++            if (entry.buffer && (entry.mapping == swap.reserved || entry.base == swap.address)) {
++                if (entry.mapping == swap.reserved && entry.base == swap.address && entry.bytes == length) {
++                    entry.used = ++clock_;
++                    return entry.buffer;
++                }
++                entry = {};
++            }
++            if (entry.used < victim->used) victim = &entry;
++        }
++        id<MTLBuffer> buffer = [device_ newBufferWithBytesNoCopy:(void *)(uintptr_t)swap.address
++                                                         length:length options:MTLResourceStorageModeShared
++                                                    deallocator:nil];
++        if (buffer && swap.reserved)
++            *victim = {swap.reserved, swap.address, length, ++clock_, buffer};
++        return buffer;
++    }
++
++    void setMeter(id<MTLComputeCommandEncoder> encoder) {
++        uint32_t masks[8] = {};
++        if (meter_) {
++            static constexpr uint32_t digits[10] = {
++                075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717
++            };
++            uint32_t n = (uint32_t)(stats_->frames + 1);
++            uint32_t ms = stats_->lastMs > 999 ? 999 : stats_->lastMs;
++            for (int i = 3; i >= 0; --i, n /= 10) masks[i] = digits[n % 10];
++            for (int i = 7; i >= 5; --i, ms /= 10) masks[i] = digits[ms % 10];
++        }
++        [encoder setBytes:masks length:sizeof masks atIndex:3];
++    }
++
++public:
++    void enableMeter(bool on) { meter_ = on; }
++private:
+     int present(const Swap &swap) {
+         if (swap.format < kFormatBGRX8888 || swap.format > 3) return kFormat;
+         const bool halfFrame = swap.format != kFormatBGRX8888;
+@@ -735,9 +799,7 @@
+         @autoreleasepool {
+             const int ready = preparePipeline(swap.format);
+             if (ready != kOk) return ready;
+-            id<MTLBuffer> source = [device_ newBufferWithBytesNoCopy:(void *)(uintptr_t)swap.address
+-                                                              length:length options:MTLResourceStorageModeShared
+-                                                         deallocator:nil];
++            id<MTLBuffer> source = sourceFor(swap, length);
+             if (!source) return kImport;
+             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+             if (!cb) return kCommand;
+@@ -749,7 +811,8 @@
+             [enc setBuffer:source offset:0 atIndex:0];
+             [enc setBuffer:target_ offset:0 atIndex:1];
+             [enc setBytes:layout length:sizeof layout atIndex:2];
+-            if (halfFrame) [enc setBuffer:codes_[swap.format-2] offset:0 atIndex:3];
++            setMeter(enc);
++            if (halfFrame) [enc setBuffer:codes_[swap.format-2] offset:0 atIndex:4];
+             const MTLSize groups = MTLSizeMake((swap.width + 15u)/16u, (swap.height + 15u)/16u, 1);
+             [enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+             [enc endEncoding];
+@@ -4690,6 +4753,7 @@
+         pthread_setname_np("nm-gop-scanout");
+         nm_gop::Stats stats = {};
+         nm_gop::Client client;
++        client.enableMeter(nm_v2_boot_arg_is_one("opgm"));
+         // _device is a weak reference to the Metal device; hold it (and therefore
+         // the device) for the life of this thread so a teardown cannot leave the
+         // queue and buffers here pointing at a freed object.

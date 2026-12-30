@@ -1,0 +1,151 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -153,6 +153,47 @@
+     }
+ }
+ 
++
++/* The platform driver retains this IOMemoryMap on success. PE_current_console
++ * has already matched width, height, depth, stride and physical base. */
++#include "opd_display.h"
++static struct opd_screen opd2511_screen;
++extern volatile uint64_t native_legacy_gop_physical, native_legacy_gop_virtual;
++int boot_progress_pulse_anchor(uintptr_t, uint64_t, unsigned, unsigned, unsigned);
++int boot_progress_prepare_scanout(void);
++bool opd2511_screen_row(unsigned, const char *);
++
++int
++boot_progress_pulse_anchor(uintptr_t va, uint64_t length, unsigned width,
++    unsigned height, unsigned stride)
++{
++    unsigned show = 0, direct = 0, gpu = 0, scanout = 0;
++    if (!PE_parse_boot_argn("opd-screen", &show, sizeof(show)) || show != 1 ||
++        !PE_parse_boot_argn("dpu-direct", &direct, sizeof(direct)) || direct ||
++        !PE_parse_boot_argn("fb-gpu", &gpu, sizeof(gpu)) || gpu ||
++        (PE_parse_boot_argn("dpu-scanout", &scanout, sizeof(scanout)) && scanout) ||
++        va < VM_MIN_KERNEL_ADDRESS || va != native_legacy_gop_virtual)
++        return 0;
++    return opd_screen_bind(&opd2511_screen, va, native_legacy_gop_physical,
++        length, width, height, stride);
++}
++
++int
++boot_progress_prepare_scanout(void)
++{
++    return opd_screen_finish(&opd2511_screen);
++}
++
++bool
++opd2511_screen_row(unsigned line, const char *text)
++{
++    if (opd_screen_line(&opd2511_screen, line, text, iso_font)) {
++        __asm__ volatile("dsb sy" ::: "memory");
++        return true;
++    }
++    return false;
++}
++
+ /* Only use the active text console. Never retain a mapping across display takeover. */
+ bool opd2511_boot_panel(const char *stage, const char *message);
+ bool
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1331,6 +1331,58 @@
+ 	(void)opd_ufs_flush(2, 0, tag, NULL, 0, !ml_get_interrupts_enabled());
+ }
+ 
++
++/* Only process names and numeric status are sampled. No user data or log storage. */
++extern bool opd2511_screen_row(unsigned, const char *);
++extern void opd2511_gpu_state(unsigned *, unsigned *, unsigned *, unsigned *);
++extern volatile uint32_t native_legacy_swap_accepted_count, native_legacy_swap_rejected_count;
++extern volatile uint32_t native_legacy_client_calls, native_legacy_transfer_calls;
++extern volatile int native_legacy_transfer_status;
++static unsigned opd2511_ws, opd2511_login, opd2511_finder, opd2511_ws_exit, opd2511_ws_last;
++void opd2511_gui_proc(const char *, bool, unsigned);
++
++void
++opd2511_gui_proc(const char *name, bool start, unsigned status)
++{
++    if (!strcmp(name, "WindowServer")) {
++        if (start) __atomic_fetch_add(&opd2511_ws, 1, __ATOMIC_RELAXED);
++        else {
++            __atomic_store_n(&opd2511_ws_last, status, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&opd2511_ws_exit, 1, __ATOMIC_RELAXED);
++        }
++    } else if (start && !strcmp(name, "loginwindow")) {
++        __atomic_fetch_add(&opd2511_login, 1, __ATOMIC_RELAXED);
++    } else if (start && !strcmp(name, "Finder")) {
++        __atomic_fetch_add(&opd2511_finder, 1, __ATOMIC_RELAXED);
++    }
++}
++
++static void
++opd2511_gui_tick(const char *tag)
++{
++    if (opd2511_observation != 1 || !tag) return;
++    char line[80];
++    snprintf(line, sizeof(line), "OPD2511 / GRAPHICS  %s", tag);
++    if (!opd2511_screen_row(0, line)) return;
++    unsigned step, metal, opens, fatal;
++    opd2511_gpu_state(&step, &metal, &opens, &fatal);
++    snprintf(line, sizeof(line), "GPU %u  METAL %u  OPEN %u  FAULT %x", step, metal, opens, fatal);
++    (void)opd2511_screen_row(1, line);
++    snprintf(line, sizeof(line), "WINDOWSERVER %u  EXIT %u  CODE %x",
++        __atomic_load_n(&opd2511_ws, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_ws_exit, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_ws_last, __ATOMIC_RELAXED));
++    (void)opd2511_screen_row(2, line);
++    snprintf(line, sizeof(line), "LOGIN %u  FINDER %u  CLIENT %u",
++        __atomic_load_n(&opd2511_login, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_finder, __ATOMIC_RELAXED), native_legacy_client_calls);
++    (void)opd2511_screen_row(3, line);
++    snprintf(line, sizeof(line), "SWAP %u  REJECT %u  COPY %u  ST %x",
++        native_legacy_swap_accepted_count, native_legacy_swap_rejected_count,
++        native_legacy_transfer_calls, (unsigned)native_legacy_transfer_status);
++    (void)opd2511_screen_row(4, line);
++}
++
+ void
+ opd2513_ufs_heartbeat_flush(const char *tag)
+ {
+@@ -1338,6 +1390,7 @@
+ 		return;
+ 	}
+ 	opd_guardian_ping();
++	opd2511_gui_tick(tag);
+ 	(void)opd_ufs_flush(2, 0, tag ? tag : "xnu-alive", NULL, 0, false);
+ }
+ 
+@@ -1531,7 +1584,8 @@
+ 	opd_cp_append("stage=EARLY_PANIC\n");
+     /* The panic trap supplied a bounded local string. No filesystem, locks or allocation. */
+     if (cnt == 1 && opd2511_observation == 1 && msg &&
+-        opd2511_boot_panel(opd2511_last_stage, msg)) {
++        (opd2511_boot_panel(opd2511_last_stage, msg) ||
++         (opd2511_screen_row(0, "XNU PANIC") && opd2511_screen_row(1, msg)))) {
+         for (unsigned i = 0; i < 10; ++i) opd_udelay(1000000);
+     }
+ 	if (opd_vm_ready) {
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2807,6 +2807,8 @@
+ #endif
+ 
+ 	proc_setexecutableuuid(p, &load_result.uuid[0]);
++	extern void opd2511_gui_proc(const char *, bool, unsigned);
++	opd2511_gui_proc(p->p_comm, true, 0);
+ 
+ 	/* exec-log=1 (bring-up, default off): report every image activation on the console. */
+ 	{
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2389,6 +2389,8 @@
+ 	proc_unlock(p);
+ 	pid = proc_getpid(p);
+ 	exitval = p->p_xstat;
++	extern void opd2511_gui_proc(const char *, bool, unsigned);
++	opd2511_gui_proc(p->p_comm, false, (unsigned)exitval);
+ 	/* exec-log=1 (bring-up, default off): also report every exit with its wait status and exit reason. */
+ 	{
+ 		int exec_log = 0;

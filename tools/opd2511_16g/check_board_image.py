@@ -1,0 +1,116 @@
+"""Offline readback for the silent OPD2511 panel, key and radio trials."""
+import argparse
+import hashlib
+import json
+import re
+import struct
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+import board_firmware as firmware
+import board_io
+import handoff
+import launch
+import metal_scanout as metal
+import native
+import simulate
+import storage_read
+from prepare import require
+
+
+def check_radio():
+    read = board_io.read
+    wlan = "/soc/qcom,cnss-peach@b0000000"
+    pcie = "/soc/pcie@1c00000"
+    require(read(wlan, "compatible", "s") == "qcom,cnss-peach" and
+            read(wlan, "qcom,wlan-rc-num") == [0] and
+            read(pcie, "iommu-map") == [0, 0x6a, 0x1400, 1, 0x100, 0x6a, 0x1401, 1] and
+            read(pcie, "reg")[:12] == [0, 0x1c00000, 0, 0x3000, 0, 0x1c06000, 0, 0x2000,
+                                       4, 0, 0, 0x10000000] and
+            read(pcie, "ranges")[7:14] == [0x2000000, 0, 0x40300000, 0, 0x40300000, 0, 0x3d00000],
+            "different radio, PCIe window or stream IDs")
+    for node, key, gpio in ((wlan, "wlan-en-gpio", 16), (wlan, "qcom,sw-ctrl-gpio", 18),
+                            (wlan, "qcom,wlan-sw-ctrl-gpio", 19), (wlan, "wlan-host-sol-gpio", 204),
+                            (wlan, "wlan-dev-sol-gpio", 205), (pcie, "perst-gpio", 102),
+                            (pcie, "wake-gpio", 104)):
+        require(read(node, key) == [0x30, gpio, 0], "wrong GPIO for "+key)
+
+
+def arguments(package):
+    return json.loads((package/"device/payload.h").read_text().split("#define XNU_ARGS ")[1])
+
+
+def check(mode):
+    require(mode in ("io-lock", "io-panel", "io-wifi", *board_io.LATE_MODES), "only silent board profiles")
+    launch.validate(adreno=True, performance=mode)
+    d = launch.profile(True, False, performance=mode)[0]
+    k = d.parent/storage_read.RELATIVE_KERNEL
+    firmware.check_kernel(k, mode)
+    board_io.inputs(k, mode)
+    if mode in board_io.RADIO_MODES:
+        check_radio()
+    report = json.loads((d/"report.json").read_text())
+    app = (d/"device/esp/EFI/BOOT/BOOTAA64.EFI").read_bytes()
+    img = (d/"device/temporary.img").read_bytes()
+    require(struct.unpack_from("<8sIIII", img) == (b"ANDROID!",len(app),0,0,1584) and
+            img[4096:] == app+bytes(-len(app)%4096) and hashlib.sha256(app).hexdigest() == report["efi"],
+            "physical image and EFI mismatch")
+    args = arguments(d)
+    ref = arguments(launch.PACED_BASE/"gpu-meter")
+    require(args == " ".join(board_io.configure(ref.split(), mode)) and
+            len(args) < 1024 and app.count(args.encode()+b"\0") == 1 and
+            not {"adsp", "audio", "bt", "battery"} & {w.partition("=")[0] for w in args.split()},
+            "unverified options")
+    dt = (d/"device.adt").read_bytes()
+    runtime = (d/"runtime/payload.bin").read_bytes()
+    require(handoff.check_smp_tree(dt) == 8 and runtime[:len(dt)] == dt and app.count(dt) == 1
+            and (d/"virtual.adt").read_bytes() == simulate.virtual_smp_adt(dt), "wrong hardware handoff")
+    hdr = (d/"device/payload.h").read_text()
+    sizes = {key: int(x,16) for key,x in re.findall(r"#define (\w+) (0x\w+?)ULL",hdr)}
+    sys.path.insert(0,str(native.UDIR/"scripts"))
+    from unixnu import ramdisk
+    start = app.index(ramdisk.MAGIC)
+    end = start+sizes["PACKED_BYTES"]
+    packed = app[start:end]
+    require(app.count(ramdisk.MAGIC)==1 and app.index(dt)==(end+15)&~15 and not any(app[end:app.index(dt)])
+            and zlib.crc32(packed)==sizes["PACKED_CRC"] and zlib.crc32(dt)==sizes["ADT_CRC"],
+            "invalid compressed stream")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        (path/"packed").write_bytes(packed)
+        ramdisk.decode(path/"packed", path/"decoded", native.EDK)
+        stream = (path/"decoded").read_bytes()
+    kernel, pc = native.map_kernel(k.read_bytes(), wake=True, system=True)
+    require(len(stream)==sizes["IMAGE_BYTES"] and zlib.crc32(stream)==sizes["IMAGE_CRC"]
+            and stream==kernel+bytes(49152)+runtime[32768:] and pc==sizes["ENTRY_PA"], "kernel or runtime changed")
+    table = json.loads((d/"runtime/layout.json").read_text())
+    require(table["board_mode"] == mode and table["head_bytes"] == len(stream)+(96 << 20)
+            and table["head_bytes"] == report["head"], "wrong memory contract")
+    parts = {}
+    for record in table["mappings"]:
+        name, addr, n = record["name"], record["address"], record["size"]
+        require(name not in parts and dt.count(struct.pack("<32sIQQ",name.encode(),16,addr,n)) == 1,
+                "wrong mapping "+name)
+        part = stream[addr-native.BASE:addr-native.BASE+n]
+        require(hashlib.sha256(part).hexdigest()==record["sha256"], "corrupt "+name)
+        parts[name]=part
+    require(set(parts)=={"TrustCache","PackedRAMDisk","GpuAddon"} and
+            parts["PackedRAMDisk"]==(metal.RUNTIME/"data.dbr").read_bytes(), "different Data seed")
+    files = metal.unpack(parts["GpuAddon"])
+    if mode in board_io.RADIO_MODES:
+        import board_wifi
+        board_wifi.check(parts)
+    else:
+        metal.check_trust((metal.RUNTIME/"owner-trust.bundle").read_bytes(), parts["TrustCache"], cached=True)
+        metal.check_delta(metal.unpack((metal.RUNTIME/"desktop-addon.bin").read_bytes()),files,cached=True)
+    require(not any(key.startswith(("firmware/audio/", "Library/Audio/")) for key in files),
+            "unexpected audio file")
+    print(mode, report["temporary"], len(img), len(args), report["controls"], "validated")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=("io-panel", "io-lock", "io-wifi", *board_io.LATE_MODES))
+    check(parser.parse_args().profile)

@@ -1,0 +1,53 @@
+"""Exercise only local files and the firmware's allocation interface."""
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import build
+import native
+
+
+class GuardTests(unittest.TestCase):
+    def test_recheck_refuses_a_hole_a_runtime_page_and_a_lost_reservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inc = native.EDK / "MdePkg/Include"
+            app = Path(tmp) / "check"
+            subprocess.run(["clang", "-fshort-wchar", "-I", inc, "-I", inc / "AArch64",
+                            "-Wall", "-Werror", "-O2", Path(__file__).with_name("test_native.c"),
+                            "-o", app], check=True)
+            subprocess.run([app], check=True)
+
+
+@unittest.skipUnless((build.OUT / "verified/kernel.macho").is_file(), "requires the BSD diagnostic")
+class LayoutTests(unittest.TestCase):
+    @unittest.skipUnless((build.OUT / "efi-inputs/inputs.json").exists(), "requires local mapped input")
+    def test_v4_has_the_verified_diagnostic_and_no_external_ramdisk(self):
+        with tempfile.TemporaryDirectory(dir=build.OUT) as tmp:
+            out = Path(tmp) / "check"
+            native.assemble(out, False)
+            app = (out / "esp/EFI/BOOT/BOOTAA64.EFI").read_bytes()
+            data = (out / "temporary.img").read_bytes()
+            self.assertEqual(struct.unpack_from("<8sIIII", data), (b"ANDROID!", len(app), 0, 0, 1584))
+            self.assertEqual(struct.unpack_from("<I", data, 40), (4,))
+            self.assertEqual(data[4096:4096+len(app)], app)
+            self.assertFalse(any(data[4096+len(app):]))
+            self.assertIn((build.OUT / "efi-inputs/board.adt").read_bytes(), app)
+            self.assertNotIn((build.OUT / "efi-inputs/virt.adt").read_bytes(), app)
+            self.assertEqual(app.count((build.OUT / "efi-inputs/kernel.packed").read_bytes()), 1)
+
+    def test_layout_matches_the_measured_darwinboot_addresses_and_zeros_unmapped_gaps(self):
+        raw = (build.OUT / "verified/kernel.macho").read_bytes()
+        image, entry = native.map_kernel(raw)
+        self.assertEqual(native.BASE + len(image), 0x8d88f4000)
+        self.assertEqual(entry, 0x8d4b88490)
+        self.assertEqual(image[0x54b0000:0x5880000], bytes(0x3d0000))
+        self.assertEqual(image[:0x8000], raw[:0x8000])
+        broken = bytearray(raw)
+        self.assertEqual(struct.unpack_from("<I", raw, 80), (5,))
+        struct.pack_into("<Q", broken, 80+272, 0)
+        with self.assertRaises(ValueError):
+            native.map_kernel(broken)
+        with self.assertRaises(ValueError):
+            native.map_kernel(raw[:-1])

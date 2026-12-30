@@ -1,0 +1,20 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -188,6 +188,17 @@
+     return 1;
+ }
+ 
++void opd2511_gpu_stop_screen(const char *, const char *);
++void
++opd2511_gpu_stop_screen(const char *title, const char *detail)
++{
++    /* Only after the queue has stopped, before any successful presentation. */
++    if (opd_screen_finish(&opd2511_screen) &&
++        opd_screen_input(&opd2511_screen, native_legacy_gop_virtual == opd2511_screen.va &&
++                         native_legacy_gop_physical == opd2511_anchor_pa, title, detail, iso_font))
++        __asm__ volatile("dsb sy" ::: "memory");
++}
++
+ bool
+ opd2511_idle_start(bool quiet)
+ {

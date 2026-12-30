@@ -1,0 +1,135 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -153,6 +153,38 @@
+     }
+ }
+ 
++/* Only use the active text console. Never retain a mapping across display takeover. */
++bool opd2511_boot_panel(const char *stage, const char *message);
++bool
++opd2511_boot_panel(const char *stage, const char *message)
++{
++    if (!vm_initialized || !gc_initialized || !gc_enabled || disableConsoleOutput ||
++        vinfo.v_baseaddr < VM_MIN_KERNEL_ADDRESS ||
++        vinfo.v_width != 3392 || vinfo.v_height != 2400 || vinfo.v_depth != 32 ||
++        vinfo.v_rowbytes < 3392*4 || vinfo.v_rowbytes > 4096*4 || (vinfo.v_rowbytes & 3))
++        return false;
++    const uint32_t bg = 0x00101d2d, white = 0x00f0f4fd;
++    opd2511_rect(1780, 180, 1460, 320, bg);
++    opd2511_line(1860, 228, 4, "OPD2511 / XNU", 0x0082ddda);
++    opd2511_line(1860, 340, 6, stage, white);
++    if (message) {
++        opd2511_rect(200, 600, 3000, 1024, bg);
++        opd2511_line(300, 670, 6, "XNU PANIC", 0x00ffb874);
++        for (unsigned r = 0; r < 5 && *message; ++r) {
++            char line[65];
++            unsigned n = 0;
++            while (n < 64 && *message) {
++                unsigned char c = *message++;
++                line[n++] = c < 32 || c > 126 ? ' ' : (char)c;
++            }
++            line[n] = 0;
++            opd2511_line(300, 850 + 120*r, 5, line, white);
++        }
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++    return true;
++}
++
+ void
+ opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds, const char *status)
+ {
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1299,6 +1299,16 @@
+ }
+ STARTUP(KPRINTF, STARTUP_RANK_LAST, opd2513_ufs_early_init);
+ 
++extern bool opd2511_boot_panel(const char *, const char *);
++static const char *opd2511_last_stage = "PRE VFS";
++
++static void
++opd2511_stage_label(const char *stage)
++{
++    opd2511_last_stage = stage;
++    (void)opd2511_boot_panel(stage, NULL);
++}
++
+ void
+ opd2513_ufs_checkpoint(const char *tag)
+ {
+@@ -1306,7 +1316,17 @@
+ 		return;
+ 	}
+ 	opd_guardian_ping();
+-	opd_cp_append("cp=");
++	if (opd2511_observation == 1) {
++        if (!strcmp(tag, "xnu-pre-mountroot")) opd2511_stage_label("MOUNT ROOT");
++        else if (!strcmp(tag, "xnu-post-mountroot")) opd2511_stage_label("ROOT MOUNTED");
++        else if (!strcmp(tag, "xnu-systemos")) opd2511_stage_label("SYSTEMOS");
++        else if (!strcmp(tag, "xnu-data")) opd2511_stage_label("DATA MOUNT");
++        else if (!strcmp(tag, "xnu-data-ready")) opd2511_stage_label("DATA READY");
++        else if (!strcmp(tag, "xnu-load-launchd")) opd2511_stage_label("LOAD LAUNCHD");
++        else if (!strcmp(tag, "xnu-launchd-ready")) opd2511_stage_label("LAUNCHD LOADED");
++        else if (!strcmp(tag, "xnu-critical-exit")) opd2511_stage_label("CRITICAL EXIT");
++    }
++    opd_cp_append("cp=");
+ 	opd_cp_append(tag);
+ 	opd_cp_append("\n");
+ 	(void)opd_ufs_flush(2, 0, tag, NULL, 0, !ml_get_interrupts_enabled());
+@@ -1510,6 +1530,11 @@
+ 	    caller, msg ? msg : "(null)");
+ 	opd_log_str(line);
+ 	opd_cp_append("stage=EARLY_PANIC\n");
++    /* The panic trap supplied a bounded local string. No filesystem, locks or allocation. */
++    if (cnt == 1 && opd2511_observation == 1 && msg &&
++        opd2511_boot_panel(opd2511_last_stage, msg)) {
++        for (unsigned i = 0; i < 10; ++i) opd_udelay(1000000);
++    }
+ 	if (opd_vm_ready) {
+ 		(void)opd_ufs_flush(4, 1U, "xnu-early-panic", NULL, 0, true);
+ 	}
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10191,6 +10191,7 @@
+ void
+ load_init_program(proc_t p)
+ {
++	extern void opd2513_ufs_checkpoint(const char *);
+ 	boot_progress_stage("load_init_program enter");
+ 	uint32_t i;
+ 	int error;
+@@ -10207,12 +10208,14 @@
+ 	    VM_MAP_KERNEL_FLAGS_ANYWHERE());
+ 	user_addr_t init_envp = USER_ADDR_NULL;
+ #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
++	opd2513_ufs_checkpoint("xnu-systemos");
+ 	boot_progress_stage("SystemOS mount enter");
+ 	int cache_error = native_owner_cache_prepare(p, (user_addr_t)scratch_addr, &init_envp);
+ 	boot_progress_stage("SystemOS mount returned");
+ 	if (cache_error) panic("offline owner SystemOS mount failed: %d", cache_error);
+ #endif
+ #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
++	opd2513_ufs_checkpoint("xnu-data");
+ 	boot_progress_stage("Data mount enter");
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ 	(void)native_owner_data_prepare;
+@@ -10222,6 +10225,7 @@
+ #endif
+ 	boot_progress_stage("Data mount returned");
+ 	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
++	opd2513_ufs_checkpoint("xnu-data-ready");
+ #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
+ 	extern int sheng_boot_watchdog_policy(void *, uint64_t);
+ 	boot_progress_stage("temporary watchdog launch policy enter");
+@@ -10280,8 +10284,10 @@
+ 	error = ENOENT;
+ 	for (i = 0; i < sizeof(init_programs) / sizeof(init_programs[0]); i++) {
+ 		printf("load_init_program: attempting to load %s\n", init_programs[i]);
++		opd2513_ufs_checkpoint("xnu-load-launchd");
+ 		error = load_init_program_at_path(p, (user_addr_t)scratch_addr, init_programs[i], init_envp);
+ 		if (!error) {
++			opd2513_ufs_checkpoint("xnu-launchd-ready");
+ 			return;
+ 		} else if (error != ENOENT) {
+ 			printf("load_init_program: failed loading %s: errno %d\n", init_programs[i], error);

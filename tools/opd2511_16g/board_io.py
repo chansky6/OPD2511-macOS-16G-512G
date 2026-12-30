@@ -1,0 +1,109 @@
+"""OPD2511 peripheral profiles. Validate the device tree before using the board's MMIO drivers."""
+import subprocess
+
+import dma_map
+from prepare import require
+
+LATE_MODES = ("io-late", "io-live")
+RADIO_MODES = ("io-wifi", "io-live")
+PANEL_MODES = ("io-panel", *LATE_MODES)
+BOARD_MODES = ("io-lock", "io-panel", "io-audio", "io-wifi", *LATE_MODES)
+LATE_KERNEL = "00fdcb83c165d10ba0ac712ed81948d6cea768a82fd10b0db762d37b3690e95f"
+MODES = ("io-keys", "io-buttons", *BOARD_MODES)
+METER_MODES = ("gpu-meter", "io-buttons", *BOARD_MODES)
+BOARD_KERNEL = "d199fa5cc82720592b6b064809828dbb1233ba8482ab89067a467019a0093f16"
+UNUSED = ("window-auto=0", "outside-bs=0", "outside-splash-tail=0", "payload-disk-outside=0")
+CONTROLS = ("buttons=1", "buttons-sleep=1", "backlight=1", "backlight-control=1")
+BUTTONS = dict(keys=["power", "volume_up", "volume_down"], backlight=["KTZ8869", "KTZ8869"],
+               platform_sleep=False)
+
+
+def kernel_sha(mode):
+    require(mode in BOARD_MODES, "unknown board kernel")
+    return LATE_KERNEL if mode in LATE_MODES else BOARD_KERNEL
+
+
+def dma(mode):
+    require(mode in BOARD_MODES, "unknown DMA profile")
+    if mode in RADIO_MODES:
+        return [0xb0000000, 0x8000000]
+    if mode == "io-audio":
+        return [0xac000000, 0x10000]
+    return None
+
+
+def profile(mode):
+    if mode not in MODES:
+        return None
+    if mode in BOARD_MODES:
+        out = dict(BUTTONS, backlight=BUTTONS["backlight"][:] if mode in PANEL_MODES else [],
+                   lock="Control-Command-Q", sound=mode == "io-audio", wifi=mode in RADIO_MODES)
+        if mode in LATE_MODES:
+            out.update(after_dock=True, minimum_level=96)
+        return out
+    return dict(BUTTONS, backlight=[]) if mode == "io-buttons" else dict(BUTTONS)
+
+
+def configure(words, mode):
+    require(mode in MODES, "unknown peripheral mode")
+    require(not any(w.partition("=")[0] in {
+        "buttons", "buttons-sleep", "backlight", "backlight-control", "battery", "wifi",
+        "wifi-aj", "audio", "adsp", "usb", "usb-host", "bt", "cpufreq", "oplock"} for w in words),
+        "unexpected board options")
+    require({"svooc=0", "usb-pd-9v=0", "platform-sleep=0", "opd-root-ro=1", "data-persist=0",
+             "fb-gpu=1", "offline-legacy-cpu-present=0", "offline-hid-input=1", "touch-hid=1",
+             "touch=4", "opd2513-auto-reboot=900", *UNUSED} <= set(words), "wrong panel profile")
+    if mode in BOARD_MODES:
+        require("opgm=1" in words, "need live frame count")
+        add = list(CONTROLS[2:]) if mode in PANEL_MODES else []
+        if mode in RADIO_MODES:
+            add.append("wifi=3")
+        if mode == "io-audio":
+            add.extend(["adsp=2", "audio=3"])
+        return [w for w in words if w not in UNUSED] + list(CONTROLS[:2]) + ["oplock=1"] + add
+    if mode == "io-buttons":
+        require("opgm=1" in words, "need live frame count")
+        return [w for w in words if w not in ("outside-splash-tail=0", "window-auto=0")] + list(CONTROLS[:2])
+    return [w for w in words if w not in UNUSED] + list(CONTROLS)
+
+
+def read(node, prop, fmt="x"):
+    output = subprocess.check_output(["fdtget", "-t"+fmt, dma_map.FDT, node, prop], text=True).strip()
+    return output if fmt == "s" else [int(v, 16) for v in output.split()]
+
+
+def inputs(kernel, mode="io-keys"):
+    dma_map.reserved_fdt()
+    spmi = "/soc/arbiter@c400000"
+    bus = spmi + "/spmi@c426000"
+    require(read(spmi, "compatible", "s") == "qcom,canoe-spmi-pmic-arb" and read(spmi, "qcom,ee") == [0]
+            and read(spmi, "reg") == [0,0xc400000,0,0x3000,0,0xc900000,0,0x400000,
+                                      0,0xc4c0000,0,0x400000,0,0xc403000,0,0x8000]
+            and read(bus, "reg") == [0,0xc426000,0,0x4000,0,0xc8c0000,0,0x10000,0,0xc42a000,0,0x8000],
+            "wrong PMIC controller")
+    for key, bit, code in (("pwrkey", 7, 116), ("resin", 6, 115)):
+        node = bus + "/pmk8850@0/pon_hlos@1300/" + key
+        require(read(node, "interrupts") == [0, 0x13, bit, 3] and read(node, "linux,code") == [code],
+                "unexpected PMIC button")
+    gpio = read(bus + "/pmh0101@1/pinctrl@8800", "phandle")
+    require(read("/soc/gpio_keys/vol_down", "gpios") == gpio + [6, 1] and
+            read("/soc/gpio_keys/vol_down", "linux,code") == [114], "volume down GPIO mismatch")
+    for addr, role in ((0x1984000, "master"), (0x1988000, "salve")):
+        # 'salve' is the literal compatible string used by the vendor tree.
+        node = f"/soc/qcom,qupv3_3_geni_se@19c0000/i2c@{addr:x}"
+        chip = node + "/ktz8869@11"
+        require(read(node, "reg") == [addr, 0x4000] and read(node, "status", "s") == "ok" and
+                read(chip, "reg") == [0x11] and read(chip, "compatible", "s") == "ktz8869-i2c-" + role,
+                "backlight controller mismatch")
+    symbols = subprocess.check_output(["llvm-nm", "--defined-only", kernel], text=True)
+    require(all("_"+name in symbols for name in ("iceland_buttons_probe", "iceland_power_probe",
+                "iceland_backlight_probe", "iceland_hid_probe", "native_buttons_set_sink")),
+            "unlinked board input path")
+    obj = kernel.parents[1] / "tree/build/native-legacy-display/touch/NativeHidInput.late.o"
+    require("_native_buttons_set_sink" in subprocess.check_output(["llvm-nm", "-u", obj], text=True),
+            "buttons not connected to HID")
+    raw = kernel.read_bytes()
+    require(all(word.partition("=")[0].encode()+b"\0" not in raw for word in UNUSED),
+            "kernel now consumes a loader-only option")
+    require(bytes.fromhex("8502050c0940093009e909ea") in raw, "missing consumer key report")
+    return profile(mode)

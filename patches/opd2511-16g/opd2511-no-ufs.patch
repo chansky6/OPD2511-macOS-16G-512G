@@ -1,0 +1,101 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -286,6 +286,8 @@
+ static vm_offset_t opd_guard_va = 0;
+ static uint64_t opd_guard_hb = 0;
+ static bool opd_utrl_configured = false;
++/* This build never takes control of the Android UFS controller. */
++static const bool opd2511_offline = true;
+ static bool opd_gpt_verified = false;
+ static bool opd_unixnu_verified = false;
+ static uint64_t opd_unixnu_first_lba = 0; /* adopted from GPT[16] "unixnu"; 0 until verified */
+@@ -475,6 +477,9 @@
+ static bool
+ opd_ufs_ensure_mapped(void)
+ {
++	if (opd2511_offline) {
++		return false;
++	}
+ 	if (opd_ufshc == 0) {
+ 		opd_ufshc = ml_io_map(OPD_UFSHC_PHYS, OPD_UFSHC_SIZE);
+ 	}
+@@ -546,6 +551,9 @@
+ static bool
+ opd_write_lba_allowed(uint64_t lba, uint32_t cnt)
+ {
++	if (opd2511_offline) {
++		return false;
++	}
+ 	if (cnt == 0 || cnt > OPD_MAX_XFER_SECS) {
+ 		return false;
+ 	}
+@@ -573,6 +581,9 @@
+ static int
+ opd_ufs_scsi(uint8_t lun, const uint8_t *cdb, size_t cdb_len, uint32_t dir, uint32_t dma_off, uint32_t data_len)
+ {
++	if (opd2511_offline) {
++		return -1;
++	}
+ 	if (dir == 1) {
+ 		if (lun != 0 || cdb_len < 10 || cdb[0] != 0x2A) {
+ 			return -1;
+@@ -840,6 +851,9 @@
+ int
+ opd_ufs_unixnu_init(uint64_t *out_first_lba, uint64_t *out_last_lba)
+ {
++	if (opd2511_offline) {
++		return -1;
++	}
+ 	opd_hw_acquire(false);
+ 	bool ok = opd_ufs_ensure_ready_locked();
+ 	if (ok && !opd_unixnu_verified) {
+@@ -873,6 +887,9 @@
+ int
+ opd_ufs_unixnu_read(uint64_t rel_lba, uint32_t sectors, void *dst)
+ {
++	if (opd2511_offline) {
++		return -1;
++	}
+ 	uint64_t total = opd_unixnu_sectors();
+ 	uint64_t first_lba = opd_unixnu_first_lba;
+ 	if (!opd_unixnu_verified || !dst || sectors == 0 || total == 0 ||
+@@ -902,6 +919,9 @@
+ int
+ opd_ufs_unixnu_write(uint64_t rel_lba, uint32_t sectors, const void *src, int fua)
+ {
++	if (opd2511_offline) {
++		return -1;
++	}
+ 	uint64_t total = opd_unixnu_sectors();
+ 	uint64_t first_lba = opd_unixnu_first_lba;
+ 	if (!opd_unixnu_verified || !src || sectors == 0 || total == 0 ||
+@@ -935,6 +955,9 @@
+ int
+ opd_ufs_unixnu_sync(void)
+ {
++	if (opd2511_offline) {
++		return -1;
++	}
+ 	if (!opd_unixnu_verified) return -1;
+ 	opd_guardian_ping();
+ 	opd_hw_acquire(false);
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8468,6 +8468,9 @@
+ }
+ #endif
+ 
++/* Consumers must observe an unmounted addon even with Data disabled. */
++volatile int native_gpu_addon_stage = 0;
++
+ #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ #if !defined(XNU_OWNER_BOOT_MANIFEST) || !XNU_OWNER_BOOT_MANIFEST
+ #error Scratch Data mounting requires the authenticated original OS startup path
+@@ -8495,7 +8498,6 @@
+  * records its status. The backing directories are owner Data (not an authenticated immutable volume); code in them still has to
+  * pass AMFI through the loaded trust cache. */
+ extern volatile int native_bindfs_boot_mount;
+-volatile int native_gpu_addon_stage = 0;
+ volatile int native_gpu_addon_status = -1;
+ volatile int native_gpu_addon2_stage = 0;
+ volatile int native_gpu_addon2_status = -1;

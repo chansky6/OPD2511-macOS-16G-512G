@@ -1,0 +1,131 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -296,6 +296,8 @@
+ static uint32_t opd2511_ver, opd2511_hcs, opd2511_hce, opd2511_mcq, opd2511_is, opd2511_dbr;
+ static int opd2511_tur, opd2511_ssu;
+ static char opd2511_status[80];
++static uint32_t opd2511_lane = 0xffffU, opd2511_uic = 0xffffU;
++static uint32_t opd2511_after, opd2511_pending, opd2511_ocs = 0xffU;
+ static const bool opd2511_offline = true;
+ static bool opd_gpt_verified = false;
+ static bool opd_unixnu_verified = false;
+@@ -534,24 +536,31 @@
+ 	__atomic_clear(&opd_ufs_hw_lock, __ATOMIC_RELEASE);
+ }
+ 
+-static void
+-opd_ufs_hiber_exit(void)
+-{
+-	if (!(opd_rd(OPD_REG_HCS) & OPD_HCS_UCRDY)) {
+-		return;
+-	}
+-	opd_wr(OPD_REG_IS, OPD_IS_UCCS | OPD_IS_UHXS);
+-	opd_wr(OPD_REG_UCMDARG1, 0);
+-	opd_wr(OPD_REG_UCMDARG2, 0);
+-	opd_wr(OPD_REG_UCMDARG3, 0);
+-	opd_wr(OPD_REG_UICCMD, OPD_UIC_HIBER_EXIT);
+-	for (unsigned i = 0; i < 2000; i++) {
+-		if (opd_rd(OPD_REG_IS) & OPD_IS_UCCS) {
+-			opd_wr(OPD_REG_IS, OPD_IS_UCCS | OPD_IS_UHXS);
+-			break;
+-		}
+-		opd_udelay(100);
+-	}
++/* DME_GET(MPHY_TX_FSM_STATE, TX lane 0), and HIBER_EXIT only for a
++ * confirmed sleeping lane. Never reset the controller or clear a queued I/O. */
++static bool
++opd2511_uic_request(bool wake_link)
++{
++    if (!(opd_rd(OPD_REG_HCS) & OPD_HCS_UCRDY) || opd_rd(OPD_REG_UTRLDBR)) return false;
++    const uint32_t events = OPD_IS_UCCS | (wake_link ? OPD_IS_UHXS : 0U);
++    opd_wr(OPD_REG_IS, events);
++    if (opd_rd(OPD_REG_IS) & events) return false;
++    opd_wr(OPD_REG_UCMDARG1, wake_link ? 0U : 0x00410000U);
++    opd_wr(OPD_REG_UCMDARG2, 0);
++    opd_wr(OPD_REG_UCMDARG3, 0);
++    opd_wr(OPD_REG_UICCMD, wake_link ? OPD_UIC_HIBER_EXIT : 0x01U);
++    uint32_t observed = 0;
++    for (unsigned i = 0; i < 2000; ++i) {
++        observed |= opd_rd(OPD_REG_IS);
++        if ((observed & events) == events) {
++            opd2511_uic = opd_rd(OPD_REG_UCMDARG2) & 0xffU;
++            if (!wake_link && !opd2511_uic) opd2511_lane = opd_rd(OPD_REG_UCMDARG3);
++            opd_wr(OPD_REG_IS, events);
++            return opd2511_uic == 0;
++        }
++        opd_udelay(100);
++    }
++    return false;
+ }
+ 
+ static bool
+@@ -706,6 +715,19 @@
+ 	if (!(hcs & OPD_HCS_DP)) { opd2511_stage = "NO DEVICE"; return false; }
+ 	if (mcq & 1U) { opd2511_stage = "MCQ MODE"; return false; }
+ 	if (opd2511_dbr) { opd2511_stage = "BUSY"; return false; }
++	opd2511_stage = "TX QUERY";
++	if (!opd2511_uic_request(false)) return false;
++	int action = link_action(opd_rd(OPD_REG_HCS), opd_rd(OPD_REG_IS), opd_rd(OPD_REG_UTRLDBR), opd2511_lane);
++	if (action == LINK_STOP) { opd2511_stage = "LINK STOP"; return false; }
++	bool asleep = action == LINK_EXIT_HIBERN8;
++	if (asleep) {
++		opd2511_stage = "HIBER EXIT";
++		if (!opd2511_uic_request(true)) return false;
++		opd_udelay(2000);
++		if (!opd2511_uic_request(false) ||
++		    link_action(opd_rd(OPD_REG_HCS), opd_rd(OPD_REG_IS),
++		                opd_rd(OPD_REG_UTRLDBR), opd2511_lane) != LINK_QUERY_READY) return false;
++	}
+ 	opd2511_stage = "QUEUE";
+ 
+ 	uint64_t utrl_pa = OPD_DMA_PHYS_BASE + OPD_DMA_UTRL_OFF;
+@@ -728,19 +750,18 @@
+ 		opd2511_stage = "NOT READY";
+ 		uint8_t tur[6] = {0};
+ 		uint8_t ssu[6] = {0x1b, 0, 0, 0, 0x10, 0};
+-		bool asleep = (opd2511_is & OPD_IS_UHES) && !(opd2511_is & OPD_IS_UHXS);
+ 		if (!asleep) {
+ 			opd2511_tur = opd_ufs_scsi(0, tur, 6, 0, 0, 0);
+ 			if (!opd2511_tur) return true;
+ 		}
+ 		if (opd_rd(OPD_REG_UTRLDBR)) { opd2511_stage = "TUR TIMEOUT"; return false; }
++		if (opd_rd(OPD_REG_IS) & 0x70804U) { opd2511_stage = "BUS ERROR"; return false; }
+ 		if (!opd2511_woke) {
+-			opd_ufs_hiber_exit();
+-			opd_udelay(2000);
+ 			opd2511_ssu = opd_ufs_scsi(OPD_WLUN_UFS_DEVICE, ssu, 6, 0, 0, 0);
+ 		}
+ 		for (unsigned tries = 0; tries < 5; tries++) {
+ 			if (opd_rd(OPD_REG_UTRLDBR)) { opd2511_stage = "WAKE TIMEOUT"; return false; }
++			if (opd_rd(OPD_REG_IS) & 0x70804U) { opd2511_stage = "BUS ERROR"; return false; }
+ 			opd_udelay(20000);
+ 			opd2511_tur = opd_ufs_scsi(0, tur, 6, 0, 0, 0);
+ 			if (!opd2511_tur) return true;
+@@ -1372,6 +1393,12 @@
+     }
+     result = 1;
+ done:
++    if (opd_ufshc) {
++        opd2511_after = opd_rd(OPD_REG_IS);
++        opd2511_pending = opd_rd(OPD_REG_UTRLDBR);
++        if (opd_utrl_configured && opd_dma_va)
++            opd2511_ocs = *(volatile uint32_t *)(opd_dma_va + 8) & 0xffU;
++    }
+     opd2511_reader = false;
+     opd_hw_release();
+     return result;
+@@ -1402,10 +1429,10 @@
+         result==3 ? opd2511_stage : result==4 ? "UFS READ FAILED" :
+         result==5 ? "GPT MISMATCH" : "PRECHECK FAILED";
+     snprintf(details,sizeof(details),"%s",message);
+-    snprintf(checks,sizeof(checks),"V %x  E %x  H %x  M %x  B %x",
+-        opd2511_ver,opd2511_hce,opd2511_hcs,opd2511_mcq,opd2511_dbr);
+-    snprintf(opd2511_status,sizeof(opd2511_status),"I %x  T %x  A %x  W %u",
+-        opd2511_is,(unsigned)-opd2511_tur,(unsigned)-opd2511_ssu,(unsigned)opd2511_woke);
++    snprintf(checks,sizeof(checks),"TX %x  U %x  I %x  End %x  Q %x  O %x",
++        opd2511_lane,opd2511_uic,opd2511_is,opd2511_after,opd2511_pending,opd2511_ocs);
++    snprintf(opd2511_status,sizeof(opd2511_status),"H %x  T %x  A %x  W %u",
++        opd2511_hcs,(unsigned)-opd2511_tur,(unsigned)-opd2511_ssu,(unsigned)opd2511_woke);
+     kprintf("OPD2511 RAM-DIAG: BSD init reached before VFS\n%s\n%s\n",details,checks);
+     for (unsigned s=12; s; --s) {
+         opd2511_report_panel(details,checks,result==1 || result==2,s,opd2511_status);

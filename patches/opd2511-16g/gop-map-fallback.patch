@@ -1,0 +1,17 @@
+--- a/NativeGOPPresenter.cpp
++++ b/NativeGOPPresenter.cpp
+@@ -210,7 +210,13 @@ IOReturn NativeGOPPresenter::waitSwap(task_t task,uint64_t timeoutMs,NGPSwap *out)
+     memory->release();
+     IOLockLock(gate);
+     if(!map || !map->getVirtualAddress() || !swap.offered || swap.sequence!=sequence) {
+-        IOLockUnlock(gate);OSSafeReleaseNULL(map);__atomic_fetch_add(&native_gop_gpu_failures,1,__ATOMIC_RELAXED);return kIOReturnNoMemory;
++        IOLockUnlock(gate);
++        OSSafeReleaseNULL(map);
++        // The client never got a sequence to complete. Return this frame to
++        // the display for CPU fallback. completeSwap takes the lock again
++        // and checks the sequence in case cancellation already retired it.
++        (void)completeSwap(sequence,kIOReturnNoMemory);
++        return kIOReturnNoMemory;
+     }
+     swap.map=map;
+     out->sequence=sequence;out->address=map->getVirtualAddress();out->bytes=map->getLength();out->stride=stride;

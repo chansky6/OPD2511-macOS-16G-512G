@@ -1,0 +1,90 @@
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -21,6 +21,7 @@
+ #include "SparseDisk.h"
+ #include "PersistOverlay.h"
+ #include "DirectDisk.h"
++#include "OpdVolatile.h"
+ 
+ extern "C" {
+ extern unsigned long gPhysBase, gPhysSize;
+@@ -75,8 +76,8 @@
+   uint64_t capacity = 0;
+   bool online = false;
+   RamSparseDisk sparse = {};
+-  // A disk above 2 GiB keeps only the nonzero pages of its seed (SeedDisk.h), in memory proportional to the content, and is served by the
+-  // direct (store-backed) path alone: it needs the persistent store open read-write, or its requests fail.
++  // This board uses the immutable seed and a bounded, volatile page table.
++  OpdVolatile ramChanges;
+   SeedDisk big = {};
+   bool isBig = false;
+   uint8_t seedHash[32] = {};
+@@ -245,7 +246,7 @@
+     IOLockLock(gate);
+     if (storeAttached) { IOLockUnlock(gate); return; }
+     storeAttached = true;
+-    unsigned mode = &native_ufs_store_mode ? native_ufs_store_mode() : 0;
++    unsigned mode = !isBig && &native_ufs_store_mode ? native_ufs_store_mode() : 0;
+     if (mode && (sparse.pages || isBig) && &native_ufs_store_open && &native_ufs_store_read && &native_ufs_store_write &&
+         &native_ufs_store_sync && &native_ufs_store_gpt_check) {
+       uint64_t pages = (isBig ? big.bytes : sparse.bytes) / 4096, first = 0;
+@@ -406,6 +407,11 @@
+     if(!ramPackedLayout(memory,bytes,&logical))return false;
+     struct ImportOps {uint8_t *allocate(){return static_cast<uint8_t *>(IOMallocZero(4096));}} ops;
+     if(logical>0x80000000ULL){
++      uint32_t ro = 0, persist = 2;
++      if (logical != OpdVolatile::bytes ||
++          !PE_parse_boot_argn("opd-root-ro", &ro, sizeof(ro)) || ro != 1 ||
++          !PE_parse_boot_argn("data-persist", &persist, sizeof(persist)) || persist != 0) return false;
++      IOLog("OPD2511: volatile Data 64 GiB, RAM only\n");
+       uint64_t nonzero=0;
+       if(!seedCountNonzero(memory,bytes,&nonzero))return false;
+       big.bytes=logical;big.capacity=nonzero;
+@@ -509,30 +515,15 @@
+   }
+   uint64_t actual;bool noMemory=false;
+   if(isBig && !direct) {
+-    // Before the store is attached (APFS probes the disk for its volume UUID long before the kernel asks for the Data volume, which is what
+-    // attaches the store) a disk this size is read from its seed alone; it has no volatile mode, so writes wait.
+-    if(buffer->getDirection()==kIODirectionIn) {
+-      struct SeedReadOps {
+-        IOMemoryDescriptor *buffer;
+-        uint64_t copy(uint64_t at,const void *p,uint64_t n){return buffer->writeBytes(at,p,n);}
+-      } rops={buffer};
+-      static const uint8_t zero[4096]={};
+-      uint64_t done=0,offset=block*512;
+-      while(done<bytes) {
+-        uint64_t at=offset+done,index=at/4096,skip=at&4095,n=4096-skip;
+-        if(n>bytes-done)n=bytes-done;
+-        const uint8_t *page=big.find(index);
+-        uint64_t got=rops.copy(done,(page?page:zero)+skip,n);
+-        done+=got;if(got!=n)break;
+-      }
+-      __atomic_fetch_add(&native_ram_block_reads,1,__ATOMIC_RELAXED);
+-      IOReturn early=done==bytes?kIOReturnSuccess:kIOReturnIOError;
+-      if(early)__atomic_fetch_add(&native_ram_block_failures,1,__ATOMIC_RELAXED);
+-      IOLockUnlock(gate);
+-      completion->action(completion->target,completion->parameter,early,done);
+-      return kIOReturnSuccess;
+-    }
+-    IOLockUnlock(gate);return kIOReturnNotReady;
++    bool write = buffer->getDirection() == kIODirectionOut;
++    actual = ramChanges.transfer(big, buffer, write, block * 512, bytes, noMemory);
++    native_ram_block_resident_bytes = big.resident + ramChanges.used;
++    __atomic_fetch_add(write ? &native_ram_block_writes : &native_ram_block_reads, 1, __ATOMIC_RELAXED);
++    IOReturn result = actual == bytes ? kIOReturnSuccess : noMemory ? kIOReturnNoMemory : kIOReturnIOError;
++    if (result) __atomic_fetch_add(&native_ram_block_failures, 1, __ATOMIC_RELAXED);
++    IOLockUnlock(gate);
++    completion->action(completion->target, completion->parameter, result, actual);
++    return kIOReturnSuccess;
+   }
+   if(sparse.pages||isBig){
+     struct Operations {
+@@ -654,6 +645,7 @@
+ 
+ void NativeRamBlock::free()
+ {
++  ramChanges.clear();
+   if (flushCall) { thread_call_cancel_wait(flushCall); thread_call_free(flushCall); flushCall = nullptr; }
+   if (dirtyBits) { IOFree(dirtyBits, dirtyBytes); dirtyBits = nullptr; dirtyBytes = 0; overlay.dirty = nullptr; }
+   if (overlayBits) { IOFree(overlayBits, persist::bitmapBlocks(sparse.bytes / 4096) * persist::kBlock); overlayBits = nullptr; }

@@ -1,0 +1,60 @@
+--- a/package/build-iceland-adreno840.py
++++ b/package/build-iceland-adreno840.py
+@@ -169,6 +169,15 @@
+     recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
+     rec = json.loads(recipe_path.read_text().strip().rstrip(','))
+ 
++    # Use the kernel C recipe for the C side of the arm64e callback tables.
++    # Translating the C++ recipe used to drop -mkernel from the C compiler.
++    c_path = recipe_path.parents[2] / 'osfmk/DEVELOPMENT/startup.o.json'
++    c_rec = json.loads(c_path.read_text().strip().rstrip(','))
++    for item in (rec, c_rec):
++        require('-mkernel' in item['arguments'] and
++                '--target=arm64e-apple-ios27.0.0' in item['arguments'] and
++                item['arguments'].count(item['file']) == 1,
++                'Expected the XNU 26C5035r arm64e kernel compile recipe')
+     clang_bin = rec['arguments'][0]
+     asm_base = [clang_bin]
+     for idx, tok in enumerate(rec['arguments']):
+@@ -212,30 +221,27 @@
+         run(cmd, cwd=rec['directory'])
+ 
+     def compile_c(src: Path, dst: Path, extra=()):
+-        cmd, argv, i = [], rec['arguments'], 0
++        cmd, argv, i = [], c_rec['arguments'], 0
+         while i < len(argv):
+             val = argv[i]
+-            if val == rec['file']:
+-                cmd += ['-x', 'c', str(src)]
++            if val == c_rec['file']:
++                cmd.append(str(src))
+             elif val == '-o':
+                 cmd += ['-o', str(dst)]
+                 i += 1
+-            elif val in ('-MF', '-MT', '-MQ', '-MJ', '-x'):
+-                i += 1
+-            elif val == '-mllvm' and i + 1 < len(argv) and 'global-dtor' in argv[i + 1]:
+-                i += 1
+-            elif val in ('-xc++', '--driver-mode=g++', '-MD', '-MMD', '-MP', '-fno-rtti', '-fno-exceptions',
+-                         '-fapple-kext', '-fno-use-cxa-atexit', '-mkernel', '-fsized-deallocation',
+-                         '-fc++-static-destructors=none') or val.startswith('-std=') or val.startswith('-stdlib='):
++            elif val in ('-MF', '-MT', '-MQ', '-MJ'):
++                i += 1
++            elif val in ('-MD', '-MMD', '-MP'):
+                 pass
+-            elif val == '-Xclang' and (argv[i + 1].startswith('-W') or 'c++' in argv[i + 1]):
++            elif val == '-Xclang' and argv[i + 1].startswith('-W'):
+                 i += 1
+             elif not val.startswith('-W'):
+                 cmd.append(val)
+             i += 1
+-        cmd += ['-std=gnu11', '-ffreestanding', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
+-                '-Wno-unused-parameter', '-Wno-unused-command-line-argument', *common_includes, *extra]
+-        run(cmd, cwd=rec['directory'])
++        cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
++                '-Wno-missing-designated-field-initializers', '-Wno-unused-command-line-argument',
++                *common_includes, *extra]
++        run(cmd, cwd=c_rec['directory'])
+ 
+     def assemble(src_s: Path, dst_o: Path):
+         run([*asm_base, '-c', str(src_s), '-o', str(dst_o)])

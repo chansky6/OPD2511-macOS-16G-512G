@@ -1,0 +1,104 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -162,6 +162,10 @@
+ int boot_progress_pulse_anchor(uintptr_t, uint64_t, unsigned, unsigned, unsigned);
+ int boot_progress_prepare_scanout(void);
+ bool opd2511_screen_row(unsigned, const char *);
++bool opd2511_idle_start(bool);
++void opd2511_idle_end(void);
++static unsigned opd2511_idle_panel;
++static uint64_t opd2511_anchor_pa;
+ 
+ int
+ boot_progress_pulse_anchor(uintptr_t va, uint64_t length, unsigned width,
+@@ -174,8 +178,28 @@
+         (PE_parse_boot_argn("dpu-scanout", &scanout, sizeof(scanout)) && scanout) ||
+         va < VM_MIN_KERNEL_ADDRESS || va != native_legacy_gop_virtual)
+         return 0;
+-    return opd_screen_bind(&opd2511_screen, va, native_legacy_gop_physical,
+-        length, width, height, stride);
++    if (!opd_screen_bind(&opd2511_screen, va, native_legacy_gop_physical,
++        length, width, height, stride)) return 0;
++    opd2511_anchor_pa = native_legacy_gop_physical;
++    unsigned idle = 0;
++    if (PE_parse_boot_argn("opd-idle", &idle, sizeof(idle)) && idle == 1)
++        __atomic_store_n(&opd2511_idle_panel, 1, __ATOMIC_RELEASE);
++    return 1;
++}
++
++bool
++opd2511_idle_start(bool quiet)
++{
++    if (!__atomic_load_n(&opd2511_idle_panel, __ATOMIC_ACQUIRE)) return false;
++    return opd_screen_idle(&opd2511_screen, quiet,
++        native_legacy_gop_virtual == opd2511_screen.va &&
++        native_legacy_gop_physical == opd2511_anchor_pa);
++}
++
++void
++opd2511_idle_end(void)
++{
++    (void)opd_screen_finish(&opd2511_screen);
+ }
+ 
+ int
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1334,6 +1334,9 @@
+ 
+ /* Only process names and numeric status are sampled. No user data or log storage. */
+ extern bool opd2511_screen_row(unsigned, const char *);
++extern bool opd2511_idle_start(bool);
++extern void opd2511_idle_end(void);
++static unsigned opd2511_login_exits, opd2511_finder_exits;
+ extern void opd2511_gpu_state(unsigned *, unsigned *, unsigned *, unsigned *);
+ extern volatile uint32_t native_legacy_swap_accepted_count, native_legacy_swap_rejected_count;
+ extern volatile uint32_t native_legacy_client_calls, native_legacy_transfer_calls;
+@@ -1350,10 +1353,10 @@
+             __atomic_store_n(&opd2511_ws_last, status, __ATOMIC_RELAXED);
+             __atomic_fetch_add(&opd2511_ws_exit, 1, __ATOMIC_RELAXED);
+         }
+-    } else if (start && !strcmp(name, "loginwindow")) {
+-        __atomic_fetch_add(&opd2511_login, 1, __ATOMIC_RELAXED);
+-    } else if (start && !strcmp(name, "Finder")) {
+-        __atomic_fetch_add(&opd2511_finder, 1, __ATOMIC_RELAXED);
++    } else if (!strcmp(name, "loginwindow")) {
++        __atomic_fetch_add(start ? &opd2511_login : &opd2511_login_exits, 1, __ATOMIC_RELAXED);
++    } else if (!strcmp(name, "Finder")) {
++        __atomic_fetch_add(start ? &opd2511_finder : &opd2511_finder_exits, 1, __ATOMIC_RELAXED);
+     }
+ }
+ 
+@@ -1373,9 +1376,11 @@
+         __atomic_load_n(&opd2511_ws_exit, __ATOMIC_RELAXED),
+         __atomic_load_n(&opd2511_ws_last, __ATOMIC_RELAXED));
+     (void)opd2511_screen_row(2, line);
+-    snprintf(line, sizeof(line), "LOGIN %u  FINDER %u  CLIENT %u",
++    snprintf(line, sizeof(line), "LOGIN %u/%u  FINDER %u/%u  CLIENT %u",
+         __atomic_load_n(&opd2511_login, __ATOMIC_RELAXED),
+-        __atomic_load_n(&opd2511_finder, __ATOMIC_RELAXED), native_legacy_client_calls);
++        __atomic_load_n(&opd2511_login_exits, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_finder, __ATOMIC_RELAXED),
++        __atomic_load_n(&opd2511_finder_exits, __ATOMIC_RELAXED), native_legacy_client_calls);
+     (void)opd2511_screen_row(3, line);
+     snprintf(line, sizeof(line), "SWAP %u  REJECT %u  COPY %u  ST %x",
+         native_legacy_swap_accepted_count, native_legacy_swap_rejected_count,
+@@ -1390,7 +1395,17 @@
+ 		return;
+ 	}
+ 	opd_guardian_ping();
+-	opd2511_gui_tick(tag);
++    static uint32_t prev_calls = 0, prev_swaps = 0;
++    static bool sampled = false;
++    uint32_t calls = native_legacy_transfer_calls;
++    uint32_t swaps = native_legacy_swap_accepted_count;
++    bool idle = opd2511_idle_start(sampled && calls == prev_calls && swaps == prev_swaps);
++    sampled = true;
++    prev_calls = calls;
++    prev_swaps = swaps;
++    if (!idle || (calls == native_legacy_transfer_calls && swaps == native_legacy_swap_accepted_count))
++        opd2511_gui_tick(tag);
++    if (idle) opd2511_idle_end();
+ 	(void)opd_ufs_flush(2, 0, tag ? tag : "xnu-alive", NULL, 0, false);
+ }
+ 

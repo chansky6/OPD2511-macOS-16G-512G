@@ -1,0 +1,315 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -517,7 +517,7 @@
+ // ============================================================================
+ // GPU scanout hand-off (boot-arg fb-gpu=1): the display driver offers a finished
+ // frame instead of copying it, and this client writes it into the firmware
+-// scanout with one GPU blit. M2.8.
++// scanout with one GPU compute dispatch.
+ // ============================================================================
+ // Wire records byte-identical to drivers/GopFramebuffer/NativeGOPWire.h, with the
+ // same static asserts. The hand-off reaches the kernel through the accelerator
+@@ -525,6 +525,7 @@
+ // NGP_METHOD numbers, the scanout as memory type kScanoutType. Both live in
+ // drivers/Adreno740/NativeAdrenoPublish.cpp; the hand-off open type only marks the
+ // client, so this connection takes no GPU slot.
++#include "NativeHalfCodes.h"
+ namespace nm_gop {
+ 
+ enum : uint32_t {
+@@ -580,8 +581,9 @@
+     int error;
+ };
+ 
+-// One frame's result, matching gpupresent::Result in drivers/AdrenoMetal.
+-enum : int { kOk = 0, kBadFrame = 1, kBadScanout = 2, kNoResource = 3, kGpuFailed = 4 };
++// GPU STOP prints this as hexadecimal: format in bits 8..11, failure in bits 0..7.
++enum : int { kOk, kFormat, kAddress, kSize, kStride, kSpan, kImport, kLibrary, kFunction,
++             kPipeline, kTable, kCommand, kEncoder, kGpuFailed };
+ 
+ // One client, used only from the serving thread (neither the presenter nor the
+ // queue is shared).
+@@ -595,7 +597,8 @@
+         Mode mode = {};
+         int status = call(kMethodMode, nullptr, 0, &mode, sizeof mode);
+         if (status || mode.version != kVersion || mode.format != kFormatBGRX8888 || !mode.width || !mode.height ||
+-            mode.stride < mode.width * 4 || mode.bytes < mode.stride * mode.height)
++            mode.width > 16384 || mode.height > 16384 || mode.stride > UINT32_MAX ||
++            mode.stride < mode.width * 4 || mode.bytes < mode.stride * mode.height || mode.bytes > UINT32_MAX)
+             return fail(2, status);
+         mode_ = mode;
+         const size_t page = (size_t)getpagesize();
+@@ -604,7 +607,8 @@
+         mach_vm_address_t address = 0;
+         mach_vm_size_t length = 0;
+         status = IOConnectMapMemory64(conn_, kScanoutType, mach_task_self(), &address, &length, 0x101u);
+-        if (status || !address || length < mode.bytes) return fail(3, status);
++        if (status || !address || (address & (page-1)) ||
++            length < ((mode.bytes + page - 1) & ~(page - 1))) return fail(3, status);
+         scanout_.base = (void *)(uintptr_t)address;
+         scanout_.bytes = (size_t)((mode.bytes + page - 1) & ~(page - 1));
+         scanout_.stride = (size_t)mode.stride;
+@@ -620,7 +624,7 @@
+         stats_->step = 4;
+         return true;
+     }
+-    // One wait (at most timeoutMs) and, when a frame was offered, one blit and its
++    // One wait (at most timeoutMs) and, when a frame was offered, one dispatch and its
+     // completion. False on a protocol error that makes further serving pointless.
+     bool serveOne(uint64_t timeoutMs) {
+         Wait wait = {timeoutMs};
+@@ -641,7 +645,8 @@
+         mach_timebase_info(&base);
+         stats_->lastMs = (uint32_t)(((mach_absolute_time() - began) * base.numer / base.denom) / 1000000ull);
+         stats_->lastResult = r;
+-        Complete done = {swap.sequence, r == kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
++        const uint32_t detail = ((swap.format & 15u) << 8) | (uint32_t)r;
++        Complete done = {swap.sequence, r == kOk ? 0u : detail, 0};
+         const int completed = call(kMethodCompleteSwap, &done, sizeof done, nullptr, 0);
+         if (completed) {
+             ++stats_->failures;
+@@ -655,136 +660,103 @@
+     Stats *stats() { return stats_; }
+ 
+ private:
+-    // scanout_opaque: copy the frame and force alpha to 0xff.
+-    //
+-    // A straight copy keeps the surface's alpha, and the DPU blends every pixel
+-    // with it, so anything the compositor drew with alpha < 0xff (Liquid Glass
+-    // controls, widgets, Finder windows) lands as a black block. The conversion
+-    // is the same one AdrenoMetal's scanout_convert.ll does:
+-    //   dst[y * dstStridePx + x] = src[y * srcStridePx + x] | 0xff000000u;
+-    static const char *kScanoutOpaqueSource(void) {
+-        return "#include <metal_stdlib>\n"
+-               "using namespace metal;\n"
+-               "kernel void scanout_opaque(device const uint *src [[buffer(0)]],\n"
+-               "                           device uint *dst [[buffer(1)]],\n"
+-               "                           constant uint &width [[buffer(2)]],\n"
+-               "                           constant uint &height [[buffer(3)]],\n"
+-               "                           constant uint &srcStridePx [[buffer(4)]],\n"
+-               "                           constant uint &dstStridePx [[buffer(5)]],\n"
+-               "                           uint2 gid [[thread_position_in_grid]]) {\n"
+-               "    if (gid.x >= width || gid.y >= height) return;\n"
+-               "    const uint p = src[gid.y * srcStridePx + gid.x];\n"
+-               "    dst[gid.y * dstStridePx + gid.x] = p | 0xff000000u;\n"
+-               "}\n";
+-    }
+-
+-    // Built once per client: the shader and its pipeline are immutable.
+-    bool ensureOpaquePipeline() {
+-        if (opaquePipeline_) return true;
+-        if (opaqueFailed_) return false;
++    // Single serving thread. Compile and upload format constants once. Pixel
++    // data stays in the two mapped buffers, including for RGhA swaps.
++    static const char *scanoutSource() {
++        return R"MSL(
++#include <metal_stdlib>
++using namespace metal;
++kernel void opd_scanout_bgra(device const uint *src [[buffer(0)]],
++                             device uint *dst [[buffer(1)]],
++                             constant uint4 &layout [[buffer(2)]],
++                             uint2 xy [[thread_position_in_grid]]) {
++    if (xy.x >= layout.x || xy.y >= layout.y) return;
++    dst[xy.y * layout.w + xy.x] = src[xy.y * layout.z + xy.x] | 0xff000000u;
++}
++kernel void opd_scanout_half(device const uint *src [[buffer(0)]],
++                             device uint *dst [[buffer(1)]],
++                             constant uint4 &layout [[buffer(2)]],
++                             device const uint *codes [[buffer(3)]],
++                             uint2 xy [[thread_position_in_grid]]) {
++    if (xy.x >= layout.x || xy.y >= layout.y) return;
++    const uint i = xy.y * layout.z + 2u * xy.x;
++    const uint rg = src[i], ba = src[i+1];
++    dst[xy.y * layout.w + xy.x] = 0xff000000u | (codes[rg & 65535u] << 16u)
++                                  | (codes[rg >> 16u] << 8u) | codes[ba & 65535u];
++}
++)MSL";
++    }
++
++    int preparePipeline(uint32_t format) {
++        const unsigned index = format == 1 ? 0 : 1;
++        NSError *error = nil;
++        if (!library_) {
++            library_ = [device_ newLibraryWithSource:[NSString stringWithUTF8String:scanoutSource()]
++                                             options:nil error:&error];
++            if (!library_) return kLibrary;
++        }
++        if (!pipelines_[index]) {
++            NSString *name = index ? @"opd_scanout_half" : @"opd_scanout_bgra";
++            id<MTLFunction> fn = [library_ newFunctionWithName:name];
++            if (!fn) return kFunction;
++            pipelines_[index] = [device_ newComputePipelineStateWithFunction:fn error:&error];
++            if (!pipelines_[index]) return kPipeline;
++        }
++        if (index && !codes_[format-2]) {
++            // A lookup table of the GOP driver's exact rounding thresholds.
++            // The CPU never reads a source pixel or writes the scanout.
++            NSMutableData *table = [NSMutableData dataWithLength:65536 * sizeof(uint32_t)];
++            uint32_t *values = (uint32_t *)table.mutableBytes;
++            if (!values) return kTable;
++            for (unsigned i = 0; i < 65536; ++i)
++                values[i] = native_half::code((uint16_t)i, format == 3);
++            codes_[format-2] = [device_ newBufferWithBytes:values length:table.length
++                                                   options:MTLResourceStorageModeShared];
++            if (!codes_[format-2]) return kTable;
++        }
++        return kOk;
++    }
++
++    int present(const Swap &swap) {
++        if (swap.format < kFormatBGRX8888 || swap.format > 3) return kFormat;
++        const bool halfFrame = swap.format != kFormatBGRX8888;
++        const size_t page = (size_t)getpagesize();
++        if (!swap.address || (swap.address & (page-1))) return kAddress;
++        if (!swap.width || !swap.height || swap.width != scanout_.width ||
++            swap.height != scanout_.height) return kSize;
++        const uint32_t bpp = halfFrame ? 8 : 4;
++        if (swap.stride < (uint64_t)swap.width * bpp || swap.stride > UINT32_MAX ||
++            (swap.stride & (bpp-1)) || (scanout_.stride & 3)) return kStride;
++        // Import only the pages covering whole rows. Do not round past a map.
++        const uint64_t span = swap.stride * swap.height;
++        if (span > UINT32_MAX - page) return kSpan;
++        const uint64_t length = (span + page-1) & ~(page-1);
++        if (swap.bytes < length || swap.address > UINT64_MAX - length) return kSpan;
+         @autoreleasepool {
+-            NSError *err = nil;
+-            id<MTLLibrary> lib = [device_ newLibraryWithSource:
+-                                      [NSString stringWithUTF8String:kScanoutOpaqueSource()]
+-                                                        options:nil
+-                                                          error:&err];
+-            if (!lib) {
+-                opaqueFailed_ = true;
+-                return false;
+-            }
+-            id<MTLFunction> fn = [lib newFunctionWithName:@"scanout_opaque"];
+-            if (!fn) {
+-                opaqueFailed_ = true;
+-                return false;
+-            }
+-            opaquePipeline_ = [device_ newComputePipelineStateWithFunction:fn error:&err];
+-            if (!opaquePipeline_) {
+-                opaqueFailed_ = true;
+-                return false;
+-            }
+-        }
+-        return true;
+-    }
+-
+-    int present(const Swap &swap) {
+-        // M2.9 still handles BGRA8 only. A half-float frame needs the conversion
+-        // kernel; until that is here the display driver's CPU path keeps it (this
+-        // returns kBadFrame, the swap is completed failed and counted).
+-        if (swap.format != kFormatBGRX8888) return kBadFrame;
+-        if (!swap.address || !swap.bytes || !swap.width || !swap.height) return kBadFrame;
+-        const size_t page = (size_t)getpagesize();
+-        if ((swap.address & (page - 1)) || (swap.bytes & (page - 1))) return kBadFrame;
+-        if (swap.width != scanout_.width || swap.height != scanout_.height) return kBadFrame;
+-        const size_t row = (size_t)swap.width * 4;
+-        if (swap.stride < row || scanout_.stride < row) return kBadFrame;
+-        id<MTLBuffer> source = [device_ newBufferWithBytesNoCopy:(void *)(uintptr_t)swap.address
+-                                                          length:(size_t)swap.bytes
+-                                                         options:MTLResourceStorageModeShared
+-                                                     deallocator:nil];
+-        if (!source) return kNoResource;
+-        int result = kOk;
+-        @autoreleasepool {
++            const int ready = preparePipeline(swap.format);
++            if (ready != kOk) return ready;
++            id<MTLBuffer> source = [device_ newBufferWithBytesNoCopy:(void *)(uintptr_t)swap.address
++                                                              length:length options:MTLResourceStorageModeShared
++                                                         deallocator:nil];
++            if (!source) return kImport;
+             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+-            if (!cb) return kNoResource;
+-            if (ensureOpaquePipeline()) {
+-                // One dispatch for the whole frame. Strides are in pixels because the
+-                // kernel indexes uint, so both must be whole pixels (they are: every
+-                // BGRA8 row is width * 4 bytes, and both strides are >= that).
+-                id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+-                if (!enc) {
+-                    result = kNoResource;
+-                } else {
+-                    struct { uint32_t width, height, srcStridePx, dstStridePx; } args = {
+-                        (uint32_t)swap.width, (uint32_t)swap.height,
+-                        (uint32_t)(swap.stride / 4), (uint32_t)(scanout_.stride / 4)};
+-                    [enc setComputePipelineState:opaquePipeline_];
+-                    [enc setBuffer:source offset:0 atIndex:0];
+-                    [enc setBuffer:target_ offset:0 atIndex:1];
+-                    [enc setBytes:&args.width length:sizeof(uint32_t) atIndex:2];
+-                    [enc setBytes:&args.height length:sizeof(uint32_t) atIndex:3];
+-                    [enc setBytes:&args.srcStridePx length:sizeof(uint32_t) atIndex:4];
+-                    [enc setBytes:&args.dstStridePx length:sizeof(uint32_t) atIndex:5];
+-                    // 16x16 per threadgroup, clipped by the kernel's own bounds test.
+-                    const MTLSize groups = MTLSizeMake((swap.width + 15u) / 16u,
+-                                                       (swap.height + 15u) / 16u, 1);
+-                    [enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+-                    [enc endEncoding];
+-                    [cb commit];
+-                    [cb waitUntilCompleted];
+-                    if (cb.status != MTLCommandBufferStatusCompleted) result = kGpuFailed;
+-                }
+-            } else {
+-                // No pipeline: copy on the blit path instead. One copy covers the whole
+-                // frame whenever the strides agree, which is the common case; only a
+-                // differing stride needs a row at a time.
+-                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+-                if (!blit) {
+-                    result = kNoResource;
+-                } else {
+-                    if (swap.stride == scanout_.stride) {
+-                        [blit copyFromBuffer:source
+-                                sourceOffset:0
+-                                    toBuffer:target_
+-                           destinationOffset:0
+-                                       size:(NSUInteger)scanout_.stride * (NSUInteger)swap.height];
+-                    } else {
+-                        for (uint32_t y = 0; y < swap.height; ++y) {
+-                            [blit copyFromBuffer:source
+-                                    sourceOffset:(NSUInteger)y * (NSUInteger)swap.stride
+-                                        toBuffer:target_
+-                               destinationOffset:(NSUInteger)y * scanout_.stride
+-                                           size:row];
+-                        }
+-                    }
+-                    [blit endEncoding];
+-                    [cb commit];
+-                    [cb waitUntilCompleted];
+-                    if (cb.status != MTLCommandBufferStatusCompleted) result = kGpuFailed;
+-                }
+-            }
+-        }
+-        // ARC owns this buffer; the encoders only borrow it.
+-        return result;
++            if (!cb) return kCommand;
++            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
++            if (!enc) return kEncoder;
++            const uint32_t layout[] = {swap.width, swap.height, (uint32_t)(swap.stride / 4),
++                                       (uint32_t)(scanout_.stride / 4)};
++            [enc setComputePipelineState:pipelines_[halfFrame ? 1 : 0]];
++            [enc setBuffer:source offset:0 atIndex:0];
++            [enc setBuffer:target_ offset:0 atIndex:1];
++            [enc setBytes:layout length:sizeof layout atIndex:2];
++            if (halfFrame) [enc setBuffer:codes_[swap.format-2] offset:0 atIndex:3];
++            const MTLSize groups = MTLSizeMake((swap.width + 15u)/16u, (swap.height + 15u)/16u, 1);
++            [enc dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
++            [enc endEncoding];
++            [cb commit];
++            [cb waitUntilCompleted];
++            return cb.status == MTLCommandBufferStatusCompleted && !cb.error ? kOk : kGpuFailed;
++        }
+     }
+     // The accelerator's externalMethod reads the real method from the first eight
+     // bytes of a struct call: {magic, method, payload...} in, the method's exact out.
+@@ -819,9 +791,9 @@
+     id<MTLDevice> device_ = nil;
+     id<MTLBuffer> target_ = nil;
+     id<MTLCommandQueue> queue_ = nil;
+-    // scanout_opaque, built once (see ensureOpaquePipeline).
+-    id<MTLComputePipelineState> opaquePipeline_ = nil;
+-    bool opaqueFailed_ = false;
++    id<MTLLibrary> library_ = nil;
++    id<MTLComputePipelineState> pipelines_[2] = {};
++    id<MTLBuffer> codes_[2] = {};
+     Mode mode_ = {};
+     Scanout scanout_ = {};
+     Stats *stats_ = nullptr;

@@ -1,0 +1,14 @@
+--- a/unixnu/devicetree.py
++++ b/unixnu/devicetree.py
+@@ -432,7 +432,10 @@
+         cpu_nodes.append(node(f'cpu{len(cpu_nodes)}', properties))
+     if not cpu_nodes:
+         raise Error('Hardware DTS requires an enabled boot CPU')
+-    children.append(node('cpus', children=cpu_nodes))
++    # smp=0 cannot start secondary IOPlatformDevices. Describe only the
++    # running boot CPU to XNU. Retain the physical topology for the PSCI
++    # check below: both the SMC and the HVC reset paths depend on it.
++    children.append(node('cpus', children=cpu_nodes[:1]))
+     psci = next((entry for entry in root.children if entry.name == 'psci'), None)
+     if len(cpu_nodes) > 1:
+         if psci is None or psci.strings('method') not in (['smc'], ['hvc']):

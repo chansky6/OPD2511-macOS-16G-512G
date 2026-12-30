@@ -1,0 +1,141 @@
+--- a/Platforms/OPPO/opd2511Pkg/opd2511.fdf
++++ b/Platforms/OPPO/opd2511Pkg/opd2511.fdf
+@@ -53,20 +53,19 @@
+   # IORT DT
+   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+ 
+-  # Device Tree (TEMPORARY sister OPD2513 FDT; replace with live OPD2511 /sys/firmware/fdt after Phase 0!)
++  # Device Tree (sanitized local OPD2511 firmware tree)
+   INF EmbeddedPkg/Drivers/DtPlatformDxe/DtPlatformDxe.inf
+   FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
+-    SECTION RAW = icelandPkg/FdtBlob/kaanapali-oneplus-iceland.dtb
++    SECTION RAW = opd2511Pkg/FdtBlob/opd2511-local.dtb
+     SECTION UI = "DeviceTreeBlob"
+   }
+ 
+-  # UniXNU Core Modules & shared SM8850P UFS Persistent Log Dumper
++  # UniXNU core, without the persistent UFS log driver
+   INF UniXNUPkg/Application/UniXNU/UniXNU.inf
+   INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+   INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+   INF UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
+   INF DarwinBootPkg/Driver/DarwinBoot.inf
+-  INF Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
+ 
+   !include QcomPkg/Extra.fdf.inc
+ 
+--- a/Platforms/OPPO/opd2511Pkg/opd2511.dsc
++++ b/Platforms/OPPO/opd2511Pkg/opd2511.dsc
+@@ -33,8 +33,8 @@
+   # DDR Memory
+   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
+ 
+-  # UEFI Stack (inherited from sister OPD2513; verify inside OPD2511 low RAM)
+-  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xC6E0D000
++  # UEFI stack within the offline high-memory workspace
++  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xAD060D000
+   gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x40000
+ 
+   # SMBIOS (OPPO Pad 5 Pro CN / OPD2511)
+@@ -42,7 +42,7 @@
+   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"Pad 5 Pro"
+   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailModel|"OPD2511"
+   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"OPD2511"
+-  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"OPD2511"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"OP6546L1"
+ 
+   # Simple Frame Buffer (3392x2400 dual-DSI LCD; confirm panel timing on OPD2511)
+   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|3392
+@@ -83,13 +83,12 @@
+   AdvancedLoggerLib|AdvLoggerPkg/Library/AdvancedLoggerLib/Dxe/AdvancedLoggerLib.inf
+ 
+ [Components]
+-  # UniXNU Boot Manager, Payload RamDisk, DarwinBoot Loader, QR Firmware Log Exporter, and shared SM8850P UFS Log Dumper
++  # UniXNU Boot Manager, Payload RamDisk, DarwinBoot Loader, and QR Firmware Log Exporter
+   UniXNUPkg/Application/UniXNU/UniXNU.inf
+   UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+   UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+   UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
+   DarwinBootPkg/Driver/DarwinBoot.inf
+-  Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
+   MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
+   FatPkg/EnhancedFatDxe/Fat.inf
+ 
+--- a/Platforms/OPPO/opd2511Pkg/Include/APRIORI.inc
++++ b/Platforms/OPPO/opd2511Pkg/Include/APRIORI.inc
+@@ -38,5 +38,4 @@
+   INF UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
+   INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+   INF DarwinBootPkg/Driver/DarwinBoot.inf
+-  INF Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
+ }
+--- a/Platforms/OPPO/opd2511Pkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/OPPO/opd2511Pkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -28,20 +28,8 @@
+   {"Low_Kernel_RAM",     0x82800000, 0x08200000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"PIL_Reserved",       0x8AA00000, 0x1BA00000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"DeviceInfo",         0xA7F00000, 0x00008000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+-  {"DXE_Heap",           0xB00F0000, 0x131A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"Low_Reserved",       0xB00F0000, 0x131A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv,   WRITE_BACK_XN},
+   {"Hypervisor_Heap",    0xC3DD0000, 0x00A30000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"FD_Reserved",        0xC6800000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"UEFI_FD",            0xC6900000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"UEFI_FD_Reserved",   0xC6C00000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"Info_Blk",           0xC6E01000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+-  {"MMU_PageTables",     0xC6E02000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"Log_Buffer",         0xC6E05000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+-  {"UEFI_Stack",         0xC6E0D000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"SEC_Heap",           0xC6E4D000, 0x0008C000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"Sched_Heap",         0xC6ED9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"FV_Region",          0xC72D9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"UEFI_RESV",          0xC76D9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+-  {"Kernel",             0xC7800000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"XBL_Ramdump",        0xD7800000, 0x001C0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Global_SYNC",        0xD7A00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"TZ_Merged",          0xD8000000, 0x00800000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+@@ -50,13 +38,23 @@
+   {"Display_Reserved",   0xFC800000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+   {"LLCC_LPI",           0xFF800000, 0x00800000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+ 
+-  // High DDR Regions (64-bit, synced from sister OPD2513 uefi-iceland@4972f097, 16 GB LPDDR5X; re-verify on OPD2511!)
+-  // 0x880000000..0x885FFFFFF (96 MiB) is lcp_dare_region; 0x886000000..0x8AF6FCFFF is clean System RAM (662.9 MiB)
+-  {"High_RAM_Low1",      0x886000000ULL, 0x0296F0000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+-  // 0x8B0000000..0x8B64FFFFF is clean System RAM (101 MiB)
+-  {"High_RAM_Low2",      0x8B0000000ULL, 0x006500000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+-  // 0x8C0000000..0xBFFDA0000 (13309.6 MiB, leaves 124 KiB margin below 0xBFFDBF000 firmware reserve)
+-  {"High_RAM",           0x8C0000000ULL, 0x33FDA0000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
++  // Offline layout from the OPD2511 Fastboot probe. Revalidate before allocating.
++  // Leave the occupied low addresses and the fourth 3 GiB high span unmapped.
++  {"DXE_Heap",           0x8C0000000ULL, 0x010000000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
++  {"High_RAM",           0x8D0000000ULL, 0x200000000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
++  {"FD_Reserved",        0xAD0000000ULL, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD",            0xAD0100000ULL, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD_Reserved",   0xAD0400000ULL, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"Info_Blk",           0xAD0601000ULL, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
++  {"MMU_PageTables",     0xAD0602000ULL, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Log_Buffer",         0xAD0605000ULL, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
++  {"UEFI_Stack",         0xAD060D000ULL, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"SEC_Heap",           0xAD064D000ULL, 0x0008C000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Sched_Heap",         0xAD06D9000ULL, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"FV_Region",          0xAD0AD9000ULL, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"UEFI_RESV",          0xAD0ED9000ULL, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Kernel",             0xAE0000000ULL, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"Payload",            0xAF0000000ULL, 0x04000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+ 
+   // Other Memory Regions
+   {"IMEM_Cookie_Base",   0x14680000, 0x00001000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
+--- a/Resources/Configs/opd2511.toml
++++ b/Resources/Configs/opd2511.toml
+@@ -6,10 +6,10 @@
+ requires_kernel_header = true
+ 
+ #
+-# UEFI FD Configs (inherited from OPD2513; verify inside OPD2511 live /proc/iomem)
++# UEFI FD Configs (OPD2511 high-memory candidate, for offline builds only)
+ #
+ [uefi_fd]
+-base = 0xC6900000
++base = 0xAD0100000
+ size = 0x300000
+ 
+ #

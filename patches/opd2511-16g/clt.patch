@@ -1,0 +1,38 @@
+diff --git a/scripts/build-firehose.sh b/scripts/build-firehose.sh
+index 03617e5..7e32778 100755
+--- a/scripts/build-firehose.sh
++++ b/scripts/build-firehose.sh
+@@ -24,14 +24,17 @@ s = '\n'.join(lines) + '\n'
+ if p.read_text() != s:
+     p.write_text(s)
+ PY
+-if [ "$(uname -s)" = Linux ]; then
++if [ "$(uname -s)" = Linux ] || [ "${PAD5_CLT:-0}" = 1 ]; then
+   # No Xcode: build the target as its xcconfig describes it. libfirehose_kernel is one source file and one
+   # private header (installed through unifdef with COPY_HEADERS_UNIFDEF_FLAGS); symbols stay external, as
+   # Xcode's GCC_SYMBOLS_PRIVATE_EXTERN=NO leaves them.
+   FAKEROOT=$ROOT/.cache/fakeroot
+   WORK=.cache/libdispatch-work
+   mkdir -p build/firehose/obj "$FAKEROOT/usr/local/lib/kernel" "$FAKEROOT/usr/local/include/kernel/os"
+-  xcrun --sdk iphoneos clang -target "$ARCH-apple-ios$IOS_VERSION" -std=gnu11 -Os -g \
++  if [ "${PAD5_CLT:-0}" = 1 ]; then
++    cp "$XNU_SDKROOT/usr/include/TargetConditionals.h" "$FAKEROOT/usr/include/"
++  fi
++  xcrun --sdk "${XNU_SDKROOT:-iphoneos}" clang -target "$ARCH-apple-ios$IOS_VERSION" -std=gnu11 -Os -g \
+     -mkernel -nostdinc -Wno-packed \
+     -DKERNEL=1 -DDISPATCH_USE_DTRACE=0 -DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1 \
+     -DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0 \
+diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
+index e183de2..503ce66 100755
+--- a/scripts/build-xnu-4k-baseline.sh
++++ b/scripts/build-xnu-4k-baseline.sh
+@@ -160,6 +160,9 @@ if [ "$(uname -s)" = Linux ]; then
+ fi
+ # The baseline builds the kernel; `all` also checks the Apple kext export ABI.
+ EXTRA_MAKE_ARGS=()
++if [ "${PAD5_CLT:-0}" = 1 ]; then
++  EXTRA_MAKE_ARGS+=("LD_KERNEL_LIBS=$(xcrun clang -print-resource-dir)/lib/darwin/libclang_rt.cc_kext_ios.a" BUILD_DSYM=0)
++fi
+ # A fileset boot replaces com.apple.kernel inside a kernel collection: the
+ # native executable must carry chained fixups and split-segment records.
+ EXTRA_MAKE_ARGS+=("XNU_KERNEL_CHAINED_FIXUPS=${XNU_KERNEL_CHAINED_FIXUPS:-0}")

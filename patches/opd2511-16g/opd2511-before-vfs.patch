@@ -1,0 +1,138 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -9,6 +9,7 @@
+ #include <stdarg.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
+ #include <kern/debug.h>
+ #include <kern/simple_lock.h>
+ #include <os/log_private.h>
+@@ -1293,9 +1294,64 @@
+ 	opd_psci_reset();
+ }
+ 
++
++extern uint64_t max_mem; extern unsigned int ml_get_cpu_count(void);
++extern void IOSleep(unsigned int);
++extern void opd2511_report_panel(const char *, const char *, bool, unsigned);
++
++/* Dedicated scratch pages. Never probe physical memory or issue storage commands. */
++static volatile uint32_t opd2511_scratch[16384];
++static void __attribute__((noreturn))
++opd2511_stop_before_vfs(void)
++{
++    uint64_t before, after, hz;
++    char details[80], checks[80];
++    bool ram_ok = true;
++    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
++    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(before));
++    for (unsigned round=0; round<2; ++round) {
++        const uint32_t seed = round ? 0x55aa55aa : 0xaa55aa55;
++        for (unsigned i=0; i<16384; ++i) opd2511_scratch[i] = seed ^ i;
++        __asm__ volatile("dsb sy" ::: "memory");
++        for (unsigned i=0; i<16384; ++i)
++            if (opd2511_scratch[i] != (seed ^ i)) ram_ok=false;
++    }
++    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(after));
++    const bool timer_ok = hz > 0 && after > before;
++    const bool isolated = opd2511_offline && !opd_ufshc &&
++                          !opd_dma_va && !opd_guard_va && !opd_utrl_configured;
++    snprintf(details,sizeof(details),"Memory %llu MiB    CPU count %u    Timer %llu kHz",
++        (unsigned long long)(max_mem >> 20), ml_get_cpu_count(),
++        (unsigned long long)(hz/1000));
++    snprintf(checks,sizeof(checks),"64 KiB RAM %s    Clock %s    PAC %s    UFS %s",
++        ram_ok?"PASS":"FAIL",timer_ok?"PASS":"FAIL",opd_pac_ok?"PASS":"FAIL",
++        isolated?"UNMAPPED":"CHECK");
++    kprintf("OPD2511 RAM-DIAG: BSD init reached before VFS\n%s\n%s\n",details,checks);
++    for (unsigned s=12; s; --s) {
++        opd2511_report_panel(details,checks,ram_ok && timer_ok && opd_pac_ok && isolated,s);
++        IOSleep(1000);
++    }
++    /* PSCI SYSTEM_RESET through the conduit named by this boot's device tree. */
++    DTEntry node;
++    const void *method = NULL;
++    unsigned size = 0;
++    if (SecureDTLookupEntry(NULL, "/psci", &node) == kSuccess &&
++        SecureDTGetProperty(node, "method", &method, &size) == kSuccess &&
++        method && size == 4) {
++        if (!memcmp(method, "smc", 4)) {
++            opd_psci_reset();
++        } else if (!memcmp(method, "hvc", 4)) {
++            __asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\nhvc #0\n"
++                :: "r"((uint64_t)0x84000009ULL) : "x0", "x1", "x2", "x3", "memory");
++        }
++    }
++    for (;;) __asm__ volatile("wfe");
++}
++
+ void
+ opd2513_bsd_checkpoint(void)
+ {
++	opd2511_stop_before_vfs();
+ 	uint32_t ufs_test = 0;
+ 	opd_guardian_ping();
+ 	opd_cp_append("stage=BSD_INIT\n");
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -126,6 +126,60 @@
+ static boolean_t gc_initialized = FALSE;
+ static boolean_t vm_initialized = FALSE;
+ 
++/* Draw only through the virtual framebuffer already mapped by XNU's video console.
++ * No MMIO mappings, display engine programming, disk or firmware calls. */
++void opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds);
++
++static void
++opd2511_rect(unsigned left, unsigned top, unsigned width, unsigned height, uint32_t color)
++{
++    if (left > 3392 || top > 2400 || width > 3392-left || height > 2400-top) return;
++    for (unsigned y = top; y < top+height; ++y) {
++        volatile uint32_t *row = (volatile uint32_t *)(vinfo.v_baseaddr + y*vinfo.v_rowbytes);
++        for (unsigned x = left; x < left+width; ++x) row[x] = color;
++    }
++}
++
++static void
++opd2511_line(unsigned left, unsigned top, unsigned scale, const char *text, uint32_t color)
++{
++    while (*text && left+8*scale <= 3392) {
++        const unsigned char *glyph = iso_font + ((unsigned char)*text++) * ISO_CHAR_HEIGHT;
++        for (unsigned y=0; y < ISO_CHAR_HEIGHT; ++y)
++            for (unsigned x=0; x<8; ++x)
++                if (glyph[y] & (1u<<x))
++                    opd2511_rect(left+x*scale, top+y*scale, scale, scale, color);
++        left+=scale*8;
++    }
++}
++
++void
++opd2511_report_panel(const char *details, const char *checks, bool pass, unsigned seconds)
++{
++    if (!vm_initialized || !gc_initialized || vinfo.v_baseaddr < VM_MIN_KERNEL_ADDRESS ||
++        vinfo.v_width != 3392 || vinfo.v_height != 2400 || vinfo.v_depth != 32 ||
++        vinfo.v_rowbytes < 3392*4 || vinfo.v_rowbytes > 4096*4 || (vinfo.v_rowbytes & 3)) return;
++    const uint32_t fg = 0x00f0f4fd, soft=0x00b9cde0, accent=pass?0x0053ddba:0x00ffb874;
++    const uint32_t bg=0x00101d2d;
++    if (seconds==12) {
++        opd2511_rect(0,0,3392,2400,bg);
++        opd2511_rect(292,336,200,20,accent);
++        opd2511_line(292,428,6,"OPPO PAD 5 PRO    /    OPD2511",soft);
++        opd2511_line(292,645,12,"XNU kernel diagnostics",fg);
++        opd2511_line(292,949,6,"arm64e   /   XNU 12377.121.6   /   BSD init reached",accent);
++        opd2511_line(292,1192,5,details,fg);
++        opd2511_line(292,1338,5,checks,fg);
++        opd2511_line(292,1532,5,"RAM only. No system volume mounted.",soft);
++        opd2511_line(292,1824,5,"Restart requested at end of countdown",soft);
++    }
++    char timer[6] = { (char)('0'+seconds/10), (char)('0'+seconds%10), ' ', 's', 0, 0 };
++    opd2511_rect(2760,1800,340,134,bg);
++    opd2511_line(2760,1800,7,timer,fg);
++    opd2511_rect(292,2010,2800,15,0x002a4054);
++    opd2511_rect(292,2010,(2800*seconds)/12,15,accent);
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
+ static struct {
+ 	void (*initialize)(struct vc_info * info);
+ 	void (*enable)(boolean_t enable);
