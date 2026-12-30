@@ -10,6 +10,43 @@ import native
 
 
 class GuardTests(unittest.TestCase):
+    def test_wifi_requires_two_complete_separate_dma_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inc = native.EDK / "MdePkg/Include"
+            app = Path(tmp) / "check"
+            subprocess.run(["clang", "-fshort-wchar", "-I", inc, "-I", inc / "AArch64",
+                            "-I", Path(__file__).parent, "-Wall", "-Werror", "-O2",
+                            "-x", "c", "-", "-o", app], text=True, check=True, input="""
+#include <assert.h>
+#define OPD_GPT_READ 1
+#define OPD_WIFI_DMA 1
+#include "native_guard.h"
+int main(void) {
+    EFI_MEMORY_DESCRIPTOR map[] = {
+        {.Type=EfiConventionalMemory, .PhysicalStart=0xc5000000, .NumberOfPages=32},
+        {.Type=EfiConventionalMemory, .PhysicalStart=0xb0000000, .NumberOfPages=32768},
+        {.Type=EfiReservedMemoryType, .PhysicalStart=0xb7fff000, .NumberOfPages=0},
+    };
+    #define OK(held) dma_map_ok(map, sizeof(map), sizeof(map[0]), held)
+    assert(OK(FALSE) && !OK(TRUE));
+    map[0].Type=EfiLoaderData;
+    assert(!OK(FALSE) && !OK(TRUE));
+    map[1].Type=EfiLoaderData;
+    assert(OK(TRUE));
+    map[2].NumberOfPages=1;
+    assert(!OK(TRUE));
+    map[2].NumberOfPages=0;
+    --map[1].NumberOfPages;
+    assert(!OK(TRUE));
+    ++map[1].NumberOfPages;
+    map[0].Attribute=EFI_MEMORY_RUNTIME;
+    assert(!OK(TRUE));
+    assert(!usable_map(map, sizeof(map), sizeof(map[0]), TRUE));
+    return 0;
+}
+""")
+            subprocess.run([app], check=True)
+
     def test_recheck_refuses_a_hole_a_runtime_page_and_a_lost_reservation(self):
         with tempfile.TemporaryDirectory() as tmp:
             inc = native.EDK / "MdePkg/Include"

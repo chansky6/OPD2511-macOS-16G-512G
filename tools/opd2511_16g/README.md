@@ -130,9 +130,22 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | 13:56:36 | `io-panel` | 启动时启用双 KTZ8869。白字后黑屏，背光亮，未确认桌面。 |
 | 14:03:55 | `io-lock` | 与上一轮同一内核，关闭背光控制。开始时画面黑且有帧号，随后进入桌面。电源键短按仅闪一下，苹果菜单锁屏成功。使用者随后手动返回 ColorOS。 |
 
-- [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。当前短按由 HID 层连续发出 Control + Command + Q 的按下与释放报告，实体键锁屏仍待排查。
+- [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。早期 `io-lock` 在 HID 回调中连续提交 Control + Command + Q 的按下与释放报告，实机只闪了一下。修订版的反应待测。
 - `io-late` 在 WindowServer 和 Dock 连续运行至少 3 秒、且期间至少新增两次 GPU 传帧完成后才探测背光。双芯片初始读数必须相同且在 1–2047 内。注册时保留当前亮度，忽略零值请求，非零请求限制在 96–2047。I²C 出错后停止写入。逻辑见 [OpdPanel.h](OpdPanel.h)。
-- `io-wifi` 隔离验证无线，`io-live` 合并无线和延迟背光。无线配置为 PCIe 设备预留 `0xb0000000` 起的 128 MiB，校验六个本机固件文件和独立签名的 wpa_supplicant 2.12。配置仅含 `ap_scan=1`，没有预设网络。三种新配置均只通过离线验证。
+- `io-wifi` 隔离验证无线，`io-live` 合并无线和延迟背光。无线配置为 PCIe 设备预留 `0xb0000000` 起的 128 MiB，校验六个本机固件文件和独立签名的 wpa_supplicant 2.12。配置仅含 `ap_scan=1`，没有预设网络。这些配置保留用于离线对照。
+
+### 外设修订版
+
+本机使用独立的 `out/opd2511-storage-read/system-controls/` 目录。下面四个配置均使用新内核、原有八核与纯 GPU 传帧参数。先在 Mac 上核验镜像。建议第一次使用 `io-light`，测试亮度后再短按锁屏键。后续单独检查无线。完整对照见[外设修订与回归测试](../../docs/OPD2511-16G-PROGRESS.md#外设修订与回归测试)。
+
+| 配置 | 亮度控制 | Wi-Fi | 适合排查 |
+| --- | --- | --- | --- |
+| `io-press` | 关 | 关 | 只测按键，排除背光和无线干扰 |
+| `io-light` | 开 | 关 | 调节实际亮度后再试锁屏 |
+| `io-radio` | 关 | 开 | 在控制中心查看无线接口与网络列表 |
+| `io-combo` | 开 | 开 | 独立配置通过后验证能否同时使用 |
+
+短按的 HID 按键序列在独立定时器上分四次发送。亮度控制沿用桌面就绪检查，在双芯片写入并回读一致后更新系统属性。Wi-Fi 等待组件安装完成和网络控制器注册，首次扫描请求失败可重试。未启用自动加入网络、声音和平台休眠。看到锁屏页即可判断会话已锁定，背光是否熄灭另行记录。
 
 ## 图形诊断与修复
 
@@ -171,7 +184,8 @@ python3 -B "$T/launch.py" --verify-adreno --performance io-buttons
 python3 -B "$T/system_ro.py" verify --gpu-paced
 python3 -B "$T/system_ro.py" verify --board
 python3 -B "$T/system_ro.py" verify --late-panel
-for mode in io-lock io-panel io-late io-wifi io-live; do
+python3 -B "$T/system_ro.py" verify --controls
+for mode in io-press io-light io-radio io-combo; do
   python3 -B "$T/check_board_image.py" "$mode" || break
 done
 ```
@@ -188,8 +202,10 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 | --- | --- |
 | 实测桌面、触控和计数 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance gpu-meter` |
 | 实测按键对照，关闭背光控制 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-buttons` |
-| 实验性延迟背光，待真机验证 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-late` |
-| 实验性独立 Wi-Fi，待真机验证 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-wifi` |
+| 修订版按键对照 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-press` |
+| 修订版背光和按键 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-light` |
+| 修订版无线和按键 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-radio` |
+| 修订版三项组合 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-combo` |
 
 早期 `--session`、`smp` 和 `touch-debug` 使用 CPU 传帧，`gpu` 允许 CPU 回退，仅保留作历史对照。现在的桌面和外设试验只用 GPU 传帧。
 
@@ -208,6 +224,10 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 打包会核对本机构建产物的 SHA-256、4 KiB 代码签名和 CDHash，逐项比较插件文件，只更新驱动、构建信息及资源签名。项目工具 `trust-append-module.py` 将该驱动的 CDHash 加入内存启动包，原有四个模块和 Data 种子按字节核验。重建产物需单独核验，本机记录的摘要只适用于已检查过的文件。
 
 外设内核由 `system_ro.py build --board` 构建，供 `pack-io-lock`、`pack-io-panel` 和 `pack-io-wifi` 使用。延迟背光内核使用 `system_ro.py build --late-panel`，供 `pack-io-late` 和 `pack-io-live` 使用。两类分别输出到 `out/opd2511-storage-read/system-board/` 和 `system-late-panel/`。无线客户端需先有 `system-board` 源码工作区，再运行 `board_wifi.py`，依赖本机 Ath12kWifi 源码和依赖缓存。打包还需要 `inputs/` 中的固件清单、设备树和运行组件。已有输出时请用上面的离线验证命令。
+
+修订版使用 `system_ro.py build --controls`。构建程序先应用原有的板级适配与延迟背光补丁，再核对三个基线源码文件的摘要，应用 `timed-lock.patch`、`panel-readback.patch` 和 `radio-ready.patch`。打包命令为 `system_ro.py pack-io-press`、`pack-io-light`、`pack-io-radio` 或 `pack-io-combo`。打包先用 QEMU 验证缺少目标分区时的退出路径，真机系统启动需单独验证。
+
+原构建机的驱动回放可用 `PYTHONPATH=tools/opd2511_16g python3 -B -m unittest -v test_controls test_power_key test_late_panel test_board_wifi test_native.GuardTests`。回放以 `system-late-panel/checkouts` 内的源码为基线，在临时目录应用补丁，模拟定时器、I²C 和无线服务。缺少本机输入时部分用例会跳过或无法编译。新克隆请使用首页的源码检查。
 
 带空闲诊断的独立内核由 `system_ro.py build --monitor --idle` 构建。打包使用 `system_ro.py pack-adreno --monitor --extended --idle`（420 秒）或 `system_ro.py pack-adreno --monitor --session`（900 秒）。本机的成品都已存在，请直接核验。
 

@@ -144,15 +144,17 @@ def assemble(out, virtual):
 
 def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
              gpt_reader=False, system=None):
+    import board_io
     mode = system.get("board_mode") if system else None
     extra = {w for w in line.split() if w.partition("=")[0] in {"oplock", "adsp", "audio", "wifi"}}
-    expected = {None: set(), "io-lock": {"oplock=1"}, "io-panel": {"oplock=1"},
-                "io-audio": {"oplock=1", "adsp=2", "audio=3"},
-                "io-wifi": {"oplock=1", "wifi=3"}, "io-late": {"oplock=1"},
-                "io-live": {"oplock=1", "wifi=3"}}
-    require(mode in expected and extra == expected[mode], "driver options do not match reserved RAM")
+    expected = {"oplock=1"} if mode else set()
+    if mode in board_io.RADIO_MODES:
+        expected.add("wifi=3")
+    elif mode == "io-audio":
+        expected.update(("adsp=2", "audio=3"))
+    require((mode is None or mode in board_io.BOARD_MODES) and extra == expected,
+            "driver options do not match reserved RAM")
     if mode:
-        import board_io
         require(kernel_sha == board_io.kernel_sha(mode), "wrong driver kernel")
         panel = {w for w in line.split() if w.partition("=")[0] in {"backlight", "backlight-control"}}
         require(panel == (set(board_io.CONTROLS[2:]) if mode in board_io.PANEL_MODES else set()),
@@ -205,7 +207,7 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
         opts.extend(["-I", lz, "-I", EDK/"MdeModulePkg/Include", "-include", "Uefi.h",
                      "-DOPD_AUDIO_DMA=1", "-DOPD_LZMA=1"])
         decoders = [(lz/"LzmaDecompress.c", "lzma.obj"), (lz/"Sdk/C/LzmaDec.c", "decode.obj")]
-    elif mode in ("io-wifi", "io-live"):
+    elif mode in board_io.RADIO_MODES:
         opts.append("-DOPD_WIFI_DMA=1")
     for src, name in [(HERE/"native.c", "app.obj"), *decoders]:
         subprocess.run([*clang, *opts, "-Wall", "-Werror", "-c", src, "-o", out / name], check=True)

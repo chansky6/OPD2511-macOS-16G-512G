@@ -59,6 +59,7 @@ int main() {
         import sys
         cli = [sys.executable, "-B", Path(__file__).with_name("system_ro.py")]
         for args in [("build", "--late-panel", "--board"), ("build", "--board", "--gpu-only"),
+                     ("verify", "--controls", "--late-panel"), ("pack-io-light", "--controls"),
                      ("verify", "--late-panel", "--performance"), ("pack-io-live", "--late-panel"),
                      ("pack-io-lock", "--board")]:
             result = subprocess.run([*cli, *args], capture_output=True, text=True)

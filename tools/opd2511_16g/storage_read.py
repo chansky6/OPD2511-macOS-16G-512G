@@ -20,7 +20,8 @@ HERE = Path(__file__).resolve().parent
 
 def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=False,
            performance=False, input_monitor=False, strict_gpu=False, gpu_paced=False, peripherals=False,
-           late_panel=False):
+           late_panel=False, controls=False):
+    require(not controls or late_panel, "control fixes require the delayed panel kernel")
     require(not late_panel or peripherals, "late backlight needs board controls")
     require(not peripherals or gpu_paced, "peripherals require the proven GPU path")
     require(not gpu_paced or strict_gpu, "paced display requires GPU-only transfer")
@@ -111,6 +112,8 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
     if peripherals:
         import board_firmware
         board_firmware.stage(work)
+        if controls:
+            board_firmware.stage_controls(work)
     require(rebuild.compile_kernel(work, cache, edk) == base / RELATIVE_KERNEL, "wrong output")
 
 

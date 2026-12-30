@@ -309,6 +309,23 @@ def stage(work):
 """ + marker))
 
 
+def stage_controls(work):
+    """Layer the input, panel and radio fixes on the previously verified board sources."""
+    from prepare import apply_patch
+    files = (
+        ("UniXNU-sheng/drivers/ShengHidInput/NativeHidInput.cpp", "timed-lock",
+         "4db708b83d4915e1ba85d1b9e4f5d36244e8bb2ec5a968c169e23c331334639c"),
+        ("iceland/package/power/IcelandBacklight.cpp", "panel-readback",
+         "6594cea39b00ce6da87e5e6f732edc22dbd68e4adfc662a2e76f933cf9171483"),
+        ("iceland/package/wifi/IcelandWifiRuntime.cpp", "radio-ready",
+         "a19068d649140cc9735da21470f8166185f42d5ab8a60b8d6b6408bb5fa9b7c4"),
+    )
+    for rel, name, digest in files:
+        require(build.digest(work/rel) == digest, "unexpected base for " + name)
+        apply_patch(work, "opd2511-16g/" + name + ".patch")
+    (work/files[0][0]).with_name("OpdLock.inc").write_bytes(Path(__file__).with_name("OpdLock.inc").read_bytes())
+
+
 def check_kernel(kernel, mode):
     from prepare import check_memory
     require(mode in board_io.BOARD_MODES and build.digest(kernel) == board_io.kernel_sha(mode),
@@ -320,7 +337,11 @@ def check_kernel(kernel, mode):
             "unexpected firmware path")
     board()
     dma_map.audit()
-    if mode in board_io.LATE_MODES:
+    if mode in board_io.CONTROL_MODES:
+        require(all(s in data for s in (b"OPDLockChord", b"_native_gpu_addon_failed", b"_sheng_ethernet_state",
+                                        b"initial scan attempt=", b"incomplete addon or network service")),
+                "missing input or wireless readiness checks")
+    if mode in board_io.DEFERRED:
         require(b"_opd2511_panel_desktop" in data and b"[backlight] preserving firmware state" in data,
                 "missing delayed backlight gate")
     if board_io.dma(mode) is None:

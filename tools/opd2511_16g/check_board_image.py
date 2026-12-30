@@ -19,6 +19,8 @@ import simulate
 import storage_read
 from prepare import require
 
+SILENT_MODES = tuple(name for name in board_io.BOARD_MODES if not board_io.profile(name)["sound"])
+
 
 def check_radio():
     read = board_io.read
@@ -43,7 +45,7 @@ def arguments(package):
 
 
 def check(mode):
-    require(mode in ("io-lock", "io-panel", "io-wifi", *board_io.LATE_MODES), "only silent board profiles")
+    require(mode in SILENT_MODES, "only silent board profiles")
     launch.validate(adreno=True, performance=mode)
     d = launch.profile(True, False, performance=mode)[0]
     k = d.parent/storage_read.RELATIVE_KERNEL
@@ -112,5 +114,5 @@ def check(mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("io-panel", "io-lock", "io-wifi", *board_io.LATE_MODES))
+    parser.add_argument("profile", choices=SILENT_MODES)
     check(parser.parse_args().profile)

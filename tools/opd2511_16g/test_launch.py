@@ -111,6 +111,9 @@ class LaunchTests(unittest.TestCase):
             ("io-audio", [0xac000000, 0x10000], "lzma"),
             ("io-wifi", [0xb0000000, 0x8000000], "efi"),
             ("io-live", [0xb0000000, 0x8000000], "efi"),
+            ("io-press", None, "efi"), ("io-light", None, "efi"),
+            ("io-radio", [0xb0000000, 0x8000000], "efi"),
+            ("io-combo", [0xb0000000, 0x8000000], "efi"),
         ):
             board = dict(buttons, performance=name, temporary=launch.PERF_SHA[name],
                          controls=board_io.profile(name), kernel=board_io.kernel_sha(name),
@@ -118,11 +121,18 @@ class LaunchTests(unittest.TestCase):
             launch.check_package(board, adreno=True, performance=name)
             is_late = name in ("io-late", "io-live")
             expected = launch.LATE_BASE if is_late else launch.BOARD_BASE
+            if name in ("io-press", "io-light", "io-radio", "io-combo"):
+                expected = launch.CONTROL_BASE
+                for option in ("timed_lock", "readback", "wifi_ready_check"):
+                    changed = dict(board["controls"])
+                    changed[option] = not changed[option]
+                    with self.assertRaises(ValueError):
+                        launch.check_package(dict(board, controls=changed), adreno=True, performance=name)
             self.assertEqual(launch.profile(True, False, performance=name)[0], expected / name)
             other_kernel = board_io.BOARD_KERNEL if is_late else board_io.LATE_KERNEL
             for bad in (buttons, dict(board, controls=buttons["controls"]),
                         dict(board, kernel=other_kernel),
-                        dict(board, controls=dict(board["controls"], after_dock=not is_late)),
+                        dict(board, controls=dict(board["controls"], after_dock=not board["controls"].get("after_dock"))),
                         dict(board, temporary=buttons["temporary"]), dict(board, compression="other"),
                         dict(board, board_dma=[0xc5000000, 0x20000]), dict(board, dma="0xac000000"),
                         dict(board, kernel=launch.PACED_KERNEL), dict(board, cpu_fallback=True)):

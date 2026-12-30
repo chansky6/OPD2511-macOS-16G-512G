@@ -1,0 +1,150 @@
+--- a/iceland/package/power/IcelandBacklight.cpp
++++ b/iceland/package/power/IcelandBacklight.cpp
+@@ -90,6 +90,12 @@
+     uint32_t level = 1024, from = 1024, to = 1024, target = 1024;
+     uint64_t startAbs = 0, periodAbs = 0;
+     bool published = false;
++    bool ioFailed = false;
++    int32_t confirmed = -1;
++    void stopControl() {
++        controlGate.fail();
++        __atomic_store_n(&ioFailed, true, __ATOMIC_RELEASE);
++    }
+     uint32_t setCount = 0;
+ 
+     static inline const OSMetaClass *gAppleClass = nullptr;
+@@ -104,7 +110,8 @@
+ 
+     void kick(unsigned i) {
+         Eng &e = eng[i];
+-        if (!e.usable || geni_i2c_busy(&e.bus)) return;
++        if (!e.usable || geni_i2c_busy(&e.bus) ||
++            __atomic_load_n(&ioFailed, __ATOMIC_ACQUIRE)) return;
+         int rc = 0;
+         if (!e.started) {
+             e.step = StepReadLsb;
+@@ -117,47 +124,61 @@
+             e.step = StepNone;
+             return;
+         }
+-        if (rc) { controlGate.fail(); e.step = StepNone; return; }
++        if (rc) { stopControl(); e.step = StepNone; return; }
+         e.deadline = afterMs(kDeadlineMs);
+     }
+ 
+     void finished(unsigned i, int result) {
+         Eng &e = eng[i];
+-        bool ok = (result == GeniDone);
++        // Initial reads and write verification both read LSB then MSB. A
++        // completed transfer alone does not tell us what the chip latched.
++        if (result != GeniDone || __atomic_load_n(&ioFailed, __ATOMIC_ACQUIRE)) {
++            stopControl();
++            e.step = StepNone;
++            return;
++        }
++        int rc = 0;
+         switch (e.step) {
+         case StepReadLsb:
+-            if (ok) {
+-                e.lsb = e.bus.data;
+-                e.step = StepReadMsb;
+-                (void)geni_i2c_start_read(&e.bus, kRegBrtMsb);
+-            } else {
+-                e.started = true; e.initLevel = -1; e.written = -1;
+-            }
++            e.lsb = e.bus.data;
++            e.step = StepReadMsb;
++            rc = geni_i2c_start_read(&e.bus, kRegBrtMsb);
+             break;
+-        case StepReadMsb:
+-            e.started = true;
+-            e.initLevel = ok ? (int32_t)(((uint32_t)e.bus.data << 3) | (e.lsb & 7u)) : -1;
+-            e.written = e.initLevel;
++        case StepReadMsb: {
++            int32_t actual = (int32_t)(((uint32_t)e.bus.data << 3) | (e.lsb & 7u));
++            if (!e.started) {
++                e.initLevel = actual;
++                e.started = true;
++            } else if (actual != (int32_t)e.sending) {
++                stopControl();
++                e.step = StepNone;
++                return;
++            }
++            e.written = actual;
+             break;
++        }
+         case StepWriteLsb:
+-            if (ok) {
+-                e.step = StepWriteMsb;
+-                if (geni_i2c_start_write(&e.bus, kRegBrtMsb, (uint8_t)((e.sending >> 3) & 0xffu)))
+-                    controlGate.fail();
+-            } else {
+-                controlGate.fail();
+-            }
++            e.step = StepWriteMsb;
++            rc = geni_i2c_start_write(&e.bus, kRegBrtMsb, (uint8_t)(e.sending >> 3));
+             break;
+         case StepWriteMsb:
+-            if (ok) e.written = (int32_t)e.sending;
+-            else controlGate.fail();
++            e.step = StepReadLsb;
++            rc = geni_i2c_start_read(&e.bus, kRegBrtLsb);
+             break;
+         default:
+-            break;
+-        }
++            stopControl();
++            return;
++        }
++        if (rc) { stopControl(); e.step = StepNone; return; }
+         if (geni_i2c_busy(&e.bus)) { e.deadline = afterMs(kDeadlineMs); return; }
+         e.step = StepNone;
+         if (!published && eng[0].started && eng[1].started) publishFirst();
++        if (published && controlGate.active && confirmed != (int32_t)to &&
++            target == to && eng[0].written == (int32_t)to && eng[1].written == (int32_t)to &&
++            !geni_i2c_busy(&eng[0].bus) && !geni_i2c_busy(&eng[1].bus)) {
++            confirmed = (int32_t)to;
++            publishParams(to);
++        }
+         kick(i);
+     }
+ 
+@@ -296,6 +317,7 @@
+             if (OSData *d = OSData::withBytes(&force, 1)) { setProperty("force-brightness-control", d); d->release(); }
+         }
+         publishCalibration();
++        confirmed = (int32_t)level;
+         publishParams(level);
+         registerService();
+         iceland_power_log("[backlight] KTZ8869 published as %s (ctrl=%u): master=%d slave=%d init=%u\n",
+@@ -335,7 +357,7 @@
+         }
+         iceland_power_log("[backlight] KTZ8869 GENI I2C prepare usable=(%u,%u) cfg=(0x%x,0x%x)\n",
+                           eng[0].usable ? 1u : 0u, eng[1].usable ? 1u : 0u, cfgs[0], cfgs[1]);
+-        if (!eng[0].usable && !eng[1].usable) return false;
++        if (!eng[0].usable || !eng[1].usable) return false;
+         loop->runAction(&IcelandBacklight::beginAction, this);
+         return true;
+     }
+@@ -343,7 +365,8 @@
+     IOReturn setProperties(OSObject *properties) override {
+         OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+         if (!dict) return kIOReturnBadArgument;
+-        uint32_t goal = level;
++        if (__atomic_load_n(&ioFailed, __ATOMIC_ACQUIRE)) return kIOReturnIOError;
++        uint32_t goal = 0;
+         uint32_t ms = 0;
+         if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
+             int32_t fixed = (int32_t)nits->unsigned32BitValue();
+@@ -368,9 +391,8 @@
+         setCount++;
+         if (setCount <= 8u) iceland_power_log("[backlight] set #%u goal=%u ms=%u\n", setCount, goal, ms);
+         __atomic_store_n(&gRequest, (1ULL << 63) | ((uint64_t)goal << 16) | ms, __ATOMIC_RELEASE);
+-        reqTimer->setTimeoutUS(1);
+-        publishParams(goal);
+-        return kIOReturnSuccess;
++        // The second verified chip completion publishes IODisplayParameters.
++        return reqTimer->setTimeoutUS(1);
+     }
+ };
+ 

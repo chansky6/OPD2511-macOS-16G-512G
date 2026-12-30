@@ -5,9 +5,12 @@ import dma_map
 from prepare import require
 
 LATE_MODES = ("io-late", "io-live")
-RADIO_MODES = ("io-wifi", "io-live")
-PANEL_MODES = ("io-panel", *LATE_MODES)
-BOARD_MODES = ("io-lock", "io-panel", "io-audio", "io-wifi", *LATE_MODES)
+CONTROL_MODES = ("io-press", "io-light", "io-radio", "io-combo")
+RADIO_MODES = ("io-wifi", "io-live", "io-radio", "io-combo")
+DEFERRED = (*LATE_MODES, "io-light", "io-combo")
+PANEL_MODES = ("io-panel", *DEFERRED)
+BOARD_MODES = ("io-lock", "io-panel", "io-audio", "io-wifi", *LATE_MODES, *CONTROL_MODES)
+CONTROL_KERNEL = "585d5afe6ac4fcb6bcc25bc44fc4c72d15835ea61be3f93b2a600ae0651adb92"
 LATE_KERNEL = "00fdcb83c165d10ba0ac712ed81948d6cea768a82fd10b0db762d37b3690e95f"
 MODES = ("io-keys", "io-buttons", *BOARD_MODES)
 METER_MODES = ("gpu-meter", "io-buttons", *BOARD_MODES)
@@ -20,6 +23,8 @@ BUTTONS = dict(keys=["power", "volume_up", "volume_down"], backlight=["KTZ8869",
 
 def kernel_sha(mode):
     require(mode in BOARD_MODES, "unknown board kernel")
+    if mode in CONTROL_MODES:
+        return CONTROL_KERNEL
     return LATE_KERNEL if mode in LATE_MODES else BOARD_KERNEL
 
 
@@ -38,8 +43,10 @@ def profile(mode):
     if mode in BOARD_MODES:
         out = dict(BUTTONS, backlight=BUTTONS["backlight"][:] if mode in PANEL_MODES else [],
                    lock="Control-Command-Q", sound=mode == "io-audio", wifi=mode in RADIO_MODES)
-        if mode in LATE_MODES:
+        if mode in DEFERRED:
             out.update(after_dock=True, minimum_level=96)
+        if mode in CONTROL_MODES:
+            out.update(timed_lock=True, readback=mode in DEFERRED, wifi_ready_check=mode in RADIO_MODES)
         return out
     return dict(BUTTONS, backlight=[]) if mode == "io-buttons" else dict(BUTTONS)
 

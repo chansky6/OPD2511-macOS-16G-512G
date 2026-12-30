@@ -31,6 +31,7 @@ GPU_ONLY_BASE = ROOT / "out/opd2511-storage-read/system-gpu-only"
 PACED_BASE = ROOT / "out/opd2511-storage-read/system-gpu-paced"
 BOARD_BASE = ROOT / "out/opd2511-storage-read/system-board"
 LATE_BASE = BOARD_BASE.with_name("system-late-panel")
+CONTROL_BASE = BOARD_BASE.with_name("system-controls")
 PACED_KERNEL = "2b70cd9fc9079ce38dc28ef65edbff03486a47fb55d959db7abef8f85871fdc7"
 GPU_ONLY_KERNEL = "396775010515c832f68c728bf2fb3f277c844ee94f8aa98a555fdd5850afb5dc"
 INPUT_KERNEL = "fe7156e4519fc0b6161006e9200cdf1d06e61d8b8d25bb479eae54b46bd23ae1"
@@ -52,6 +53,10 @@ PERF_SHA = {
     "io-late": "0d67b87ca35dacd85aa11dede429d2d4b682ce41584f3aba1a598c4ceede0a93",
     "io-live": "f1a5c6419139ffb2ca3dba126ee4714783e27945326ac19175dedf4e20ba1128",
     "io-wifi": "9115510192eb0a12a38dc12c45436934a12e13611c0d04ffb569a2b2ad705bba",
+    "io-light": "9aa916ce4c20ce50958dde85d4a450cb2ac0e8eaa37ca5815f04b21ab0ac504e",
+    "io-radio": "3657e69874fbbf509069484f36dd2bfad532f46ed3c17cb59fc83510465771c0",
+    "io-press": "fce2ffe92776ba893fe746a077904869606c1a0251df79a9f2ab4411b349a953",
+    "io-combo": "5ea47f7da703af55ad090ca1cb1b536933965cfcbc891871f38f77a3078a8281",
 }
 ROOT_SHA = "221d18c76ccd6bcc0ec9141508ef109a254783d029b04e3401993450440ccc7a"
 SERIAL = "0000000000000000"
@@ -149,7 +154,8 @@ def profile(adreno, extended, idle=False, session=False, performance=None):
         base = {"touch-debug": INPUT_BASE, "gpu-only": GPU_ONLY_BASE,
                 **dict.fromkeys(PACED_MODES, PACED_BASE),
                 **dict.fromkeys(board_io.BOARD_MODES, BOARD_BASE),
-                **dict.fromkeys(board_io.LATE_MODES, LATE_BASE)}.get(performance, PERF_BASE)
+                **dict.fromkeys(board_io.LATE_MODES, LATE_BASE),
+                **dict.fromkeys(board_io.CONTROL_MODES, CONTROL_BASE)}.get(performance, PERF_BASE)
         return base / performance, PERF_SHA[performance], 900
     if session:
         require(adreno and not (extended or idle), "pick the 900-second Adreno session alone")

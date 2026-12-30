@@ -26,6 +26,7 @@ CHECKS = (
     "test_board_io.PeripheralTests.test_lit_panel_keeps_the_lock_profile_and_excludes_other_controllers",
     "test_power_key.PowerKeyTests",
     "test_late_panel.PanelTests",
+    "test_controls.PackageTests",
     "test_display.DisplayTests",
 )
 

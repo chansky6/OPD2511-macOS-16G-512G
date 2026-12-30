@@ -35,6 +35,7 @@ GPU_ONLY = storage_read.OUT / "system-gpu-only"
 GPU_PACED = storage_read.OUT / "system-gpu-paced"
 BOARD = storage_read.OUT / "system-board"
 LATE_PANEL = storage_read.OUT / "system-late-panel"
+CONTROLS = storage_read.OUT / "system-controls"
 TOUCH_MODES = ("touch", "touch-debug", *GPU_MODES)
 PERFORMANCE_MODES = ("smp", "gpu", *TOUCH_MODES)
 DISPLAY_ARGS = (
@@ -286,6 +287,8 @@ def pack(*, adreno=False, monitor=False, extended=False, idle=False, session=Fal
     board_mode = mode if mode in board_io.BOARD_MODES else None
     if board_mode:
         base = LATE_PANEL if mode in board_io.LATE_MODES else BOARD
+        if mode in board_io.CONTROL_MODES:
+            base = CONTROLS
         import board_firmware
         board_firmware.check_kernel(base / storage_read.RELATIVE_KERNEL, board_mode)
     kernel = base / storage_read.RELATIVE_KERNEL
@@ -422,10 +425,12 @@ if __name__ == "__main__":
     parser.add_argument("--gpu-paced", action="store_true", help="GPU-only with Core Animation pacing")
     parser.add_argument("--board", action="store_true", help="paced GPU kernel with board controls")
     parser.add_argument("--late-panel", action="store_true", help="board kernel with deferred KTZ8869 control")
+    parser.add_argument("--controls", action="store_true", help="timed lock, verified brightness and Wi-Fi readiness")
     args = parser.parse_args()
-    peripherals = args.board or args.late_panel
+    peripherals = args.board or args.late_panel or args.controls
     if args.input_monitor or args.gpu_only or args.gpu_paced or peripherals:
-        choices = (args.performance, args.input_monitor, args.gpu_only, args.gpu_paced, args.board, args.late_panel)
+        choices = (args.performance, args.input_monitor, args.gpu_only, args.gpu_paced,
+                   args.board, args.late_panel, args.controls)
         if args.action not in ("build", "verify") or sum(choices) != 1:
             parser.error("select only one kernel for build or verify")
         args.performance = True
@@ -460,14 +465,15 @@ if __name__ == "__main__":
         if args.gpu_paced:
             base = GPU_PACED
         if peripherals:
-            base = LATE_PANEL if args.late_panel else BOARD
+            base = CONTROLS if args.controls else LATE_PANEL if args.late_panel else BOARD
     if args.action == "build":
         storage_read.kernel(base, True, True, readonly_root=pins(), monitor=args.monitor, idle=args.idle,
                             performance=args.performance, input_monitor=args.input_monitor, strict_gpu=args.gpu_only,
-                            gpu_paced=args.gpu_paced, peripherals=peripherals, late_panel=args.late_panel)
+                            gpu_paced=args.gpu_paced, peripherals=peripherals,
+                            late_panel=args.late_panel or args.controls, controls=args.controls)
     if peripherals:
         import board_firmware
-        mode = "io-late" if args.late_panel else "io-lock"
+        mode = "io-light" if args.controls else "io-late" if args.late_panel else "io-lock"
         board_firmware.check_kernel(base / storage_read.RELATIVE_KERNEL, mode)
         board_io.inputs(base / storage_read.RELATIVE_KERNEL, mode)
     if args.gpu_only:
