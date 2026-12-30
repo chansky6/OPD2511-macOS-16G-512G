@@ -1,76 +1,44 @@
-# Mac27-for-OPPOpad5pro
+# OPPO Pad 5 Pro 16 + 512 GB 上的 macOS 27.3
 
-OPPO Pad 5 Pro（`OPD2511` / `OP6546L1`，12 GB RAM + 256 GB UFS 4.1，Qualcomm **SM8850P / Snapdragon 8 Elite Gen 5 / Adreno 840**）原生运行 **macOS 27.3（`26C5035r`，`arm64e` / UniXNU）** 的纯源码进度、配套工具与文档仓库。
+本项目在 **[ly666hhh/Mac27-for-OPPOpad5pro](https://github.com/ly666hhh/Mac27-for-OPPOpad5pro)** 的基础上适配国行 OPD2511 16 + 512 GB。起点为上游提交 [8936e6c](https://github.com/ly666hhh/Mac27-for-OPPOpad5pro/commit/8936e6cbc24f44dc9c8bb15bc93ba86bfb665071)。保留上游 Git 历史及[原始 README](README.upstream.md)，感谢原作者和 UniXNU 社区。
 
-> **严格零二进制规范**：本仓库仅保存纯文本进度文档、源码补丁、配套 App 源码、GitHub Actions 构建流与刷写脚本。任何闭源固件、原厂分区备份、IPSW/DMG 镜像、`.icns` 资源或编译产物均不提交入库。
+**截至 2026-12-30，这台平板已进入 macOS 桌面，能用触控流畅开关苹果菜单。** ColorOS 仍是默认系统。macOS 的系统卷位于独立分区，每次用 Mac 临时引导。未安装永久双启动菜单。
 
----
+> [!WARNING]
+> 这是一台已完成分区和系统卷写入的验证机。上游 12 + 256 GB 的分区范围、槽位和功能表不适用于本机。**切勿运行上游的 `tools/flash_boot_a_tries1.ps1`**，它会写入本机正在使用的 ColorOS A 槽。首次划分空间时已清空并重建用户数据区。日常临时启动无需重新分区、清数据或刷写系统卷。
 
-## 硬件与功能支持现状（截至 M17b · 2026-12-28）
+## 实测进度
 
-| 模块 | 状态 | 实机验证状态与关键指标 |
-| --- | :---: | --- |
-| **系统与内存模型** | ✅ | macOS 27.3（`26C5035r`，`arm64e`）无白字直进桌面；**`ICELAND_VM16K=1`（`pagesize = 16384`）**，Chromium / Microsoft Edge 正常运行，`swap = 0`；当前可用内存 `8.75 GiB`（12 GB 机身） |
-| **CPU 与省电调度** | ✅ | 8 核 `ArmCpu` 全启用 + 4 档调度（省电/均衡/性能/极致）与解温墙；已合入 **`ArmCpu PR #17` PSCI 单核 C4 省电**，拔电亮屏静置（均衡档、120 Hz）整机功耗由 ~7.5 W 降至 **3.70–4.33 W**（`PsciIdleFails = 0`） |
-| **GPU / 显示 / 刷屏** | ✅ | **Adreno 840 Metal** 硬件加速 + **DPU 13.0 四层直出（UBWC）**；3392×2400 支持 **60 / 90 / 120 / 144 Hz** 硬件动态刷新率（DFPS）实时切换 |
-| **视频硬解** | ✅ | **Iris VPU 4.0**（H.264 / HEVC 硬解，实测 `drop = 0`） |
-| **无线网络与蓝牙** | ✅ | **Wi-Fi 7（WCN7860 / `ath12k`）** 收发 0 错包 + **蓝牙 H4** 激活无错 |
-| **触控与音频** | ✅ | Novatek `NT36536` 多点触控（已优化双指/跟手延迟 `18 ms / 20u`）；扬声器 48 kHz 正常输出；原生麦克风驱动就绪（待实录验证） |
-| **电池与快充** | ✅ | `battery=2` 发布原生 `AppleSmartBattery` 遥测；**双芯片 SC8547D 67 W SuperVOOC 2.0** 默认启用（`6.1 A` 硬件护栏） |
-| **前置摄像头** | ✅ | 原生系统摄像头扩展 **`IcelandCameraExtension`（`CMIOExtension` v1.1）**，系统与 QQ / Photo Booth 识别为 `OPPO Pad Front Camera`；已修复 12x 增益抗竖纹、高光滚降抗发紫与动态 stride |
-| **休眠 / 唤醒 / 磁吸壳** | ✅ | `platform-sleep=1` + OSI 深度休眠级联 + 修复 `WillNotSleep` 连续按电源键不黑屏；已开启 **`pogo-w=1`（`BU52053NVX` GPIO98 霍尔传感器）**，**磁吸保护壳合盖息屏 / 开盖亮屏**实机通过 |
-| **配套桌面工具** | ✅ | 纯源码 + `macos-26` CI 自动构建：**`PadMonitor`**（圆角面板 build 4，实时瓦数/频温/PSCI/刷屏/性能档/切安卓）、**`PadFpsHud`**、**`PadAudio`**（10 段 EQ 面板与 `ShengAudioPlugIn_eq`） |
-| **USB-C / 外接屏 / Pogo 键盘** | 🟡 | USB-C 宿主/角色切换正常；USB-C DP 输出（`icedp_out`）与 Pogo 键盘驱动已在内核，待实机外设覆盖 |
-
----
-
-## 硬件基线（`OPD2511` 12+256）
-
-与 OnePlus Pad 3 Pro（`OPD2513` / [`UniXNU-iceland`](https://github.com/UniXNU/UniXNU-iceland)）主控与外设同源（SM8850P、3392×2400 `XN251_P_D_A0024_vid`、双 `KTZ8869`、`NT36536` 触控、Adreno 840、6× 功放、`WCN7860`、`SC8547D`、`BU52053NVX` 霍尔传感器），仅 3 处板级差异：
-
-1. **12 GB RAM**：高段干净内存止于 `0xAFFDBEFFF`（当前 `memory@8c0000000` 映射 8 GiB，macOS 可见 `8.75 GiB`）。
-2. **256 GB UFS 4.1**：`sda` 总计 `61,853,696` LBA（4096 B/扇区）；`sda11`（`rawdump`）LBA `49,736..115,271`；`sda16`（`unixnu`）承载双系统 macOS APFS 卷。
-3. **双槽防变砖布局**：`_b` 槽保留完整 Android（永不触碰）；`_a` 槽专用于 macOS，每次通过 `tools/flash_boot_a_tries1.ps1` 以 `tries=1` 刷写，异常重启自动回退安卓。
-
----
-
-## 里程碑进度
-
-- [x] **Phase 1–5**：真机硬件基线、Mu-Silicium UEFI + `BootShim` + 8 KiB 重定位 AVB 尾、Linux `arm64e` XNU 交叉编译、Stage-3 零 Panic 首启。
-- [x] **Phase 6**：完整外设版 `iceland_macos_defconfig` 编译与真机首测零 Panic 通过。
-- [x] **Phase 7（M1–M12）**：双系统分区落地进入 macOS 27.3 桌面；打通 Adreno 840 Metal、DPU 13.0 直出、Iris VPU 4.0 硬解、Wi-Fi 7（WCN7860）、蓝牙 H4、NT36536 触控、音频、USB-C、双 SC8547D 67 W SuperVOOC 2.0。
-- [x] **Phase 7（M13–M14）**：新增原生系统前置摄像头 `CMIOExtension`（`tools/iceland_camera_cmio/`），SC820CS 12x 增益封顶 + 高光滚降 + 动态 stride 解决竖纹与发紫。
-- [x] **Phase 7（M15）**：全量对齐上游 `UniXNU/UniXNU-iceland@38dd211`（DPU 13.0 4 层直出 + 60/90/120/144 Hz DFPS、新版 CPU/GPU DVFS 与 4 档调度、Pogo/Hall 驱动），修复 `IcelandSleep` `WillNotSleep` 瞬时打断休眠黑屏，设置 `timeout = 0` 跳过白字菜单。
-- [x] **Phase 7（M16–M16-Final）**：攻克 3 处阻塞打通 **`ICELAND_VM16K=1`（`pagesize = 16384`）**，彻底解决 Edge / Chromium 崩溃；触控延迟优化至 `18 ms / 20u`；开启 `battery=2` 完整遥测；新增 `PadMonitor`（圆角面板 build 4）/ `PadFpsHud` / `PadAudio` 源码与 CI 构建流。
-- [x] **Phase 7（M17–M17b）**：合入 `UniXNU/ArmCpu PR #17` PSCI 单核 C4 省电与 OSI 深度休眠级联，亮屏静置功耗降至 **3.70–4.33 W**；追加 `pogo-w=1` 启用 GPIO98 霍尔传感器，**磁吸保护壳合盖息屏/开盖亮屏**一次通过。
-- [ ] **Phase 8 规划（M18–M20，参考 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos)）**：
-  - **M18**：DPU 13.0 硬件 AVR 静止自动降 **30 Hz**（原厂 FDT `vfp=0x1fbe`）+ 空载功耗下探 **~2 W**；
-  - **M19**：纯用户态自动弹出屏幕虚拟键盘（`PadOsk`）；
-  - **M20**：高通 Sensor Core（ALS 自动亮度 / 原彩 + 加速度计四向自动旋转 + 触控旋转跟随）及高地址内存扩容（`8.75 GiB → ~10.5+ GiB`）。
-
-详细 Phase 7 技术总结见 [`docs/PHASE7_PROGRESS_M17B.md`](docs/PHASE7_PROGRESS_M17B.md)。
-
----
-
-## 目录结构
-
-| 路径 | 说明 |
+| 项目 | 16 + 512 GB 结果 |
 | --- | --- |
-| `UniXNU-sm8850-common/` | 自建 SM8850P Format 2 SoC 源码仓库（`soc.toml`、`sm8850.config`、`sm8850.dtsi`、`patches/xnu-12377/`） |
-| `patches/` | `OPD2511` 12+256 适配补丁、Adreno 840 / NativeMetal 补丁与 Linux `arm64e` 构建兼容补丁 |
-| `uefi-patches/` | 实机验证通过的纯源码 UEFI 补丁与上游基线 commit |
-| `tools/iceland_camera_cmio/` | 原生系统前置摄像头 `CMIOExtension` 源码与构建脚本（`v1.1`） |
-| `tools/pad_tools/` | 配套桌面工具源码：`PadMonitor`（build 4）、`PadFpsHud`、`PadAudio` 与 `ShengAudioPlugIn_eq` |
-| `tools/flash_boot_a_tries1.ps1` | `_b` 活动槽布局下已验证的 `IBootControl` + `tries=1` 安全刷写脚本 |
-| `.github/workflows/` | `macos-26` 云端自动编译 workflow（`IcelandCamera`、`PadTools`） |
-| `docs/` | 各阶段移植报告与里程碑文档（含 [`docs/PHASE7_PROGRESS_M17B.md`](docs/PHASE7_PROGRESS_M17B.md)） |
-| `handoff/` | 审核报告、DTS 取证表与产物 SHA-256 清单 |
+| 系统 | OPD2511 / OP6546L1，SM8850P。macOS 27.3（26C5035r），4 KiB 页。ColorOS 16.0.10.500 可正常启动。 |
+| CPU 与 GPU | 八核对照包实机显示 `CPU 8`。当前桌面包用 Adreno 840 Metal 传帧，关闭 CPU 复制回退。 |
+| 显示与触控 | `gpu-meter` 已显示菜单栏和 Dock，NT36536 触控可操作菜单。未测持续帧率或高刷。 |
+| 实体按键 | 长按电源键能打开关机菜单。短按只闪一下，苹果菜单中的“锁定屏幕”可用。音量条会出现，格数不变。 |
+| 背光与 Wi-Fi | 早期背光包曾亮屏全黑。延迟背光包、独立 Wi-Fi 包和组合包已通过离线核验，尚待真机测试。 |
+| 数据与时长 | 系统卷只读。Data 修改存放在内存中，重启即丢失。桌面包从内核启动起设置 900 秒重启计时，异常时仍可能卡住或提前重启。 |
 
----
+[进度、故障与待测项](docs/OPD2511-16G-PROGRESS.md) · [本机启动、恢复与构建说明](tools/opd2511_16g/README.md) · [上游与依赖版本](docs/OPD2511-16G-PROGRESS.md#参考项目与版本)
 
-## 致谢与上游参考
+## 从源码开始
 
-- [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU) · [UniXNU/DarwinBoot](https://github.com/UniXNU/DarwinBoot) · [UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal) · [UniXNU/ArmCpu](https://github.com/UniXNU/ArmCpu)
-- [UniXNU/UniXNU-iceland](https://github.com/UniXNU/UniXNU-iceland)（OnePlus Pad 3 Pro / SM8850P 移植参考）
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（OSK、DPU AVR 30 Hz、传感器与生态架构参考）
-- [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)
+仓库只提供源码、补丁、测试和文档。系统镜像、固件、原厂备份、设备树快照、个人配置、启动包和真机日志均留在本地。新克隆的仓库可以运行以下离线测试。完整构建和启动还需要匹配的本机输入。
+
+在安装了 Python 3.11 或更高版本及 Clang / Clang++ 的 Mac 上，从仓库根目录执行以下命令。测试用模拟数据检查内存、分区边界、只读保护、图形和按键逻辑，不访问平板。
+
+```sh
+python3 -B tools/opd2511_16g/check_source.py
+```
+
+如使用原有构建机和已安装的平板，请先阅读[临时启动说明](tools/opd2511_16g/README.md#再次进入已安装的-macos)。首选已实测的 `gpu-meter`。启动仅限这台设备及其匹配的本地镜像，保留原始检查和失败退出逻辑。
+
+## 代码导航
+
+| 路径 | 内容 |
+| --- | --- |
+| [tools/opd2511_16g/](tools/opd2511_16g/) | 本机内存和固件检查、启动器、系统卷、硬件适配、模拟验证及回归测试 |
+| [patches/opd2511-16g/](patches/opd2511-16g/) | UEFI、XNU、UFS、RamBlock、GOP、NativeMetal 和延迟背光补丁 |
+| [进度记录](docs/OPD2511-16G-PROGRESS.md) | 每个配置的证据、限制和后续验证顺序 |
+| [上游项目说明](README.upstream.md) | 原项目的 12 + 256 GB 记录、目录和致谢。其他阶段文档及工作流按上游原样保留。 |
+
+本仓库沿用各上游作者的署名和适用许可。未为第三方代码或系统镜像新增分发授权。
