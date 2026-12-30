@@ -20,7 +20,9 @@ HERE = Path(__file__).resolve().parent
 
 def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=False,
            performance=False, input_monitor=False, strict_gpu=False, gpu_paced=False, peripherals=False,
-           late_panel=False, controls=False, interactive=False, trace_queue=False, pools=False):
+           late_panel=False, controls=False, interactive=False, trace_queue=False, pools=False,
+           cancel_guard=False):
+    require(not cancel_guard or (trace_queue and not pools), "guarded queue needs the panel-only build")
     require(not pools or trace_queue, "split Wi-Fi needs queue status")
     require(not trace_queue or interactive, "queue diagnostics require the interactive kernel")
     require(not interactive or controls, "interactive panel requires timed input")
@@ -88,7 +90,7 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                 apply_patch(gop, "opd2511-16g/gop-map-fallback.patch")
             if strict_gpu:
                 import gpu_only
-                gpu_only.stage(work, gop, retry=trace_queue)
+                gpu_only.stage(work, gop, retry=trace_queue, cancel_guard=cancel_guard)
                 if gpu_paced:
                     apply_patch(work / "iceland", "opd2511-16g/gpu-status.patch")
                     extras.append("gpu-stop-screen.patch")

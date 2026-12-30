@@ -8,6 +8,61 @@ from test_presenter import GOP
 
 @unittest.skipUnless((GOP/"NativeLegacyDisplay.cpp").is_file(), "needs the pinned display source")
 class QueueTests(unittest.TestCase):
+    def test_cancelled_offer_does_not_reboot_an_idle_desktop(self):
+        """Run the built-in display cancellation callback and heartbeat together."""
+        from pathlib import Path
+        import subprocess
+        import tempfile
+
+        code = gpu_only.retry_queue(gpu_only.display((GOP/"NativeLegacyDisplay.cpp").read_text()),
+                                    cancel_guard=True)
+        start = code.index("    bool cancelSwapsAfterTimeout()")
+        end = code.index("\n    }\n#endif", start)
+        cancel = code[start:end].replace(" override", "") + "\n    }"
+        fixture = (GOP/"Test/check-fence-wait.py").read_text()
+        host = fixture.split("harness = r'''")[1].split("static void query(")[0]
+        host = host.replace("struct Display {", """
+#define NATIVE_LEGACY_MACOS 1
+#include "OpdGpuProgress.h"
+static unsigned opd_gpu_waiting;
+struct Display {
+    bool primary = true;
+""")
+        host = host.replace('#include "methods.inc"', cancel)
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work)/"cancel"
+            subprocess.run(["clang++", "-std=c++17", "-fsanitize=address,undefined",
+                            "-I", GOP, "-I", Path(__file__).parent, "-x", "c++",
+                            "-", "-o", exe], text=True, check=True, input=host + r"""
+int main() {
+    Display main, secondary;
+    secondary.primary = false;
+    OriginalLegacySwapRequest request{};
+    main.validated[0] = &request;
+    main.timedKickDeferred = true;
+    opd_gpu_waiting = 1;
+    OpdGpuProgress progress{};
+    for (unsigned t=1; t<=5; ++t)
+        assert(!progress.stalled(t, opd_gpu_waiting, 44, 44, false));
+    assert(!secondary.cancelSwapsAfterTimeout());
+    assert(opd_gpu_waiting && main.timedKickDeferred);
+    assert(!main.cancelSwapsAfterTimeout());
+    assert(!main.validated[0] && !main.timedKickDeferred);
+    for (unsigned t=6; t<=180; ++t) {
+        if (progress.stalled(t, opd_gpu_waiting, 44, 44, false)) {
+            fprintf(stderr, "cancelled frame tripped the idle GPU watchdog at tick %u\n", t);
+            return 1;
+        }
+    }
+    // Cancelling a deferred submission must not hide a real GPU hang.
+    for (unsigned t=181; t<210; ++t)
+        assert(!progress.stalled(t, opd_gpu_waiting, 45, 44, false));
+    assert(progress.stalled(210, opd_gpu_waiting, 45, 44, false));
+}
+""")
+            result = subprocess.run([exe], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_deferred_offer_is_retried_without_a_vsync_client(self):
         src = gpu_only.display((GOP/"NativeLegacyDisplay.cpp").read_text())
         src = gpu_only.retry_queue(src)

@@ -115,6 +115,7 @@ class LaunchTests(unittest.TestCase):
             ("io-radio", [0xb0000000, 0x8000000], "efi"),
             ("io-combo", [0xb0000000, 0x8000000], "efi"),
             ("io-ready", None, "efi"), ("io-wake", None, "efi"), ("io-trace", None, "efi"),
+            ("io-guard", None, "efi"),
             ("io-pools", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "efi"),
         ):
             board = dict(buttons, performance=name, temporary=launch.PERF_SHA[name],
@@ -127,6 +128,16 @@ class LaunchTests(unittest.TestCase):
                 expected = launch.INTERACTIVE_BASE if name in board_io.INTERACTIVE_MODES else launch.CONTROL_BASE
                 if name == "io-trace":
                     expected = launch.TRACE_BASE
+                if name == "io-guard":
+                    expected = launch.CANCEL_BASE
+                    self.assertEqual(board["controls"],
+                                     dict(board_io.profile("io-trace"), cancel_guard=True))
+                    with self.assertRaises(ValueError):
+                        launch.check_package(dict(board, kernel=board_io.TRACE_KERNEL),
+                                             adreno=True, performance=name)
+                    with self.assertRaises(ValueError):
+                        launch.check_package(dict(board, controls=board_io.profile("io-trace")),
+                                             adreno=True, performance=name)
                 if name == "io-pools":
                     expected = launch.POOL_BASE
                 for option in ("timed_lock", "readback", "wifi_ready_check"):

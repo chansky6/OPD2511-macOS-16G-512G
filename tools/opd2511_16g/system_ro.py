@@ -39,6 +39,8 @@ CONTROLS = storage_read.OUT / "system-controls"
 INTERACTIVE = storage_read.OUT / "system-interactive"
 TRACE = storage_read.OUT / "system-trace"
 POOLS = storage_read.OUT / "system-pools"
+CANCEL = storage_read.OUT / "system-cancel"
+QUEUE_DIRS = {"io-trace": TRACE, "io-guard": CANCEL, "io-pools": POOLS}
 TOUCH_MODES = ("touch", "touch-debug", *GPU_MODES)
 PERFORMANCE_MODES = ("smp", "gpu", *TOUCH_MODES)
 DISPLAY_ARGS = (
@@ -213,11 +215,15 @@ def packed_gpt(target):
     return b"".join(target[i][:2048] for i in sorted(target))
 
 
-def verify(binary, *, monitor=False, idle=False, performance=False, interactive=False, trace_queue=False, pools=False):
+def verify(binary, *, monitor=False, idle=False, performance=False, interactive=False, trace_queue=False,
+           pools=False, cancel_guard=False):
+    require(not cancel_guard or (trace_queue and not pools), "guarded queue needs the panel-only build")
     require(not pools or trace_queue, "split DMA needs queue counters")
     require(not trace_queue or interactive, "queue diagnostics require the survey kernel")
     if interactive:
         expected = board_io.TRACE_KERNEL if trace_queue else board_io.INTERACTIVE_KERNEL
+        if cancel_guard:
+            expected = board_io.CANCEL_KERNEL
         if pools:
             expected = board_io.POOL_KERNEL
         require(performance and build.digest(binary) == expected,
@@ -302,20 +308,22 @@ def pack(*, adreno=False, monitor=False, extended=False, idle=False, session=Fal
         if mode in board_io.CONTROL_MODES:
             base = INTERACTIVE if mode in board_io.INTERACTIVE_MODES else CONTROLS
         if mode in board_io.QUEUE_MODES:
-            base = POOLS if mode == "io-pools" else TRACE
+            base = QUEUE_DIRS[mode]
         import board_firmware
         board_firmware.check_kernel(base / storage_read.RELATIVE_KERNEL, board_mode)
     kernel = base / storage_read.RELATIVE_KERNEL
     verify(kernel, monitor=monitor, idle=panel, performance=bool(mode),
            interactive=mode in (*board_io.INTERACTIVE_MODES, "io-pools"),
-           trace_queue=mode in board_io.QUEUE_MODES, pools=mode == "io-pools")
+           trace_queue=mode in board_io.QUEUE_MODES, pools=mode == "io-pools",
+           cancel_guard=mode == "io-guard")
     touch = check_touch(kernel) if mode in TOUCH_MODES else None
     controls = board_io.inputs(kernel, mode) if mode in board_io.MODES else None
     if mode == "touch-debug":
         verify_input_monitor(kernel)
     if mode in GPU_MODES:
         import gpu_only
-        gpu_only.verify(base, kernel, paced=mode in PACED_MODES, retry=mode in board_io.QUEUE_MODES)
+        gpu_only.verify(base, kernel, paced=mode in PACED_MODES, retry=mode in board_io.QUEUE_MODES,
+                        cancel_guard=mode == "io-guard")
     if adreno and monitor:
         require(gmu_abi.exercise(base) == b"BRK", "Adreno GMU callback failed")
     sha = build.digest(kernel)
@@ -444,15 +452,17 @@ if __name__ == "__main__":
     parser.add_argument("--controls", action="store_true", help="timed lock, verified brightness and Wi-Fi readiness")
     parser.add_argument("--interactive", action="store_true", help="touch-armed backlight and passive EFI survey")
     parser.add_argument("--trace-queue", action="store_true", help="retry pending GPU offers and show idle counters")
+    parser.add_argument("--cancel-guard", action="store_true", help="clear the GPU wait flag on primary display cancellation")
     parser.add_argument("--pools", action="store_true", help="three separately reserved Wi-Fi DMA pools")
     args = parser.parse_args()
-    peripherals = args.board or args.late_panel or args.controls or args.interactive or args.trace_queue or args.pools
+    board_flags = (args.board, args.late_panel, args.controls, args.interactive,
+                   args.trace_queue, args.cancel_guard, args.pools)
+    peripherals = any(board_flags)
     if args.input_monitor or args.gpu_only or args.gpu_paced or peripherals:
-        choices = (args.performance, args.input_monitor, args.gpu_only, args.gpu_paced,
-                   args.board, args.late_panel, args.controls, args.interactive, args.trace_queue, args.pools)
+        choices = (args.performance, args.input_monitor, args.gpu_only, args.gpu_paced, *board_flags)
         if args.action not in ("build", "verify") or sum(choices) != 1:
             parser.error("select only one kernel for build or verify")
-        args.trace_queue |= args.pools
+        args.trace_queue |= args.pools or args.cancel_guard
         args.interactive |= args.trace_queue
         args.performance = True
         args.gpu_paced |= peripherals
@@ -488,31 +498,38 @@ if __name__ == "__main__":
         if peripherals:
             base = CONTROLS if args.controls else LATE_PANEL if args.late_panel else BOARD
             if args.interactive:
-                base = POOLS if args.pools else TRACE if args.trace_queue else INTERACTIVE
+                panel_mode = "io-trace" if args.trace_queue else "io-ready"
+                if args.pools:
+                    panel_mode = "io-pools"
+                elif args.cancel_guard:
+                    panel_mode = "io-guard"
+                base = QUEUE_DIRS.get(panel_mode, INTERACTIVE)
     if args.action == "build":
         storage_read.kernel(base, True, True, readonly_root=pins(), monitor=args.monitor, idle=args.idle,
                             performance=args.performance, input_monitor=args.input_monitor, strict_gpu=args.gpu_only,
                             gpu_paced=args.gpu_paced, peripherals=peripherals,
                             late_panel=args.late_panel or args.controls or args.interactive,
                             controls=args.controls or args.interactive, interactive=args.interactive,
-                            trace_queue=args.trace_queue, pools=args.pools)
+                            trace_queue=args.trace_queue, pools=args.pools, cancel_guard=args.cancel_guard)
     if peripherals:
         import board_firmware
         mode = "io-light" if args.controls else "io-late" if args.late_panel else "io-lock"
         if args.interactive:
-            mode = "io-pools" if args.pools else "io-trace" if args.trace_queue else "io-ready"
+            mode = panel_mode
         board_firmware.check_kernel(base / storage_read.RELATIVE_KERNEL, mode)
         board_io.inputs(base / storage_read.RELATIVE_KERNEL, mode)
     if args.gpu_only:
         import gpu_only
-        gpu_only.verify(base, base / storage_read.RELATIVE_KERNEL, paced=args.gpu_paced, retry=args.trace_queue)
+        gpu_only.verify(base, base / storage_read.RELATIVE_KERNEL, paced=args.gpu_paced,
+                        retry=args.trace_queue, cancel_guard=args.cancel_guard)
         check_touch(base / storage_read.RELATIVE_KERNEL)
     if args.input_monitor:
         verify_input_monitor(base / storage_read.RELATIVE_KERNEL)
         check_touch(base / storage_read.RELATIVE_KERNEL)
     print(json.dumps(verify(base / storage_read.RELATIVE_KERNEL, monitor=args.monitor,
                             idle=args.idle or args.session, performance=args.performance,
-                            interactive=args.interactive, trace_queue=args.trace_queue, pools=args.pools), indent=2))
+                            interactive=args.interactive, trace_queue=args.trace_queue, pools=args.pools,
+                            cancel_guard=args.cancel_guard), indent=2))
     if args.action in ("pack", "pack-adreno"):
         print(json.dumps(pack(adreno=args.action == "pack-adreno", monitor=args.monitor,
                               extended=args.extended, idle=args.idle, session=args.session), indent=2))

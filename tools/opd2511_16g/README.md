@@ -156,7 +156,9 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 4. 等 5 秒，将控制中心的亮度调低一小格，再调回。分别记录滑块和实际亮度的变化。双芯片写入并回读一致后才更新系统属性。
 5. 如果滑块不可用但触控正常，横屏、USB-C 朝右，在屏幕下三分之一区域内用三指按住约 2 秒后松手。若背光确实变暗，再在上三分之一区域做同样的动作调亮。单次步长为 128，范围 96–2047，不自动重复。此手势用于独立检查亮度硬件。锁屏放在最后。
 
-`io-trace` 和 `io-pools` 在 GPU 至少完成一帧、连续 15 秒没有新帧、队列空闲且无错误时显示五行计数。静止桌面也可能出现计数。再次刷新时，GPU 会覆盖文字。若壁纸停滞，单指滑动 5 秒，记录前后两组读数。
+`io-guard` 位于 `system-cancel`。它与 `io-trace` 保留相同的手势和启动参数，另修正了主屏取消请求后仍计时的问题。复测时将核验和临时启动命令中的配置名同时改为 `io-guard`。两版需分别进入新的 Fastboot 会话。
+
+`io-trace`、`io-guard` 和 `io-pools` 在 GPU 至少完成一帧、连续 15 秒没有新帧、没有未完成的 GPU 传帧且无错误时显示五行计数。静止桌面也可能出现计数。再次刷新时，GPU 会覆盖文字。若壁纸停滞，单指滑动 5 秒，记录前后两组读数。
 
 - `ALIVE` 是内核心跳秒数。`WIN`、`DOCK`、`FINDER` 依次显示进程启动和退出次数。
 - `RAW` 是触控采样次数，`HID` 是送交 HID 的次数。`WAIT` 是 GPU 客户端等待次数。`TIMEOUT` 表示系统取消交换的次数。
@@ -170,6 +172,7 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | --- | --- | --- |
 | `--interactive` | `pack-io-ready`、`pack-io-wake` | 历史对照 |
 | `--trace-queue` | `pack-io-trace` | 传帧重试、队列计数和手势背光 |
+| `--cancel-guard` | `pack-io-guard` | 取消主屏排队请求后清除等待标记 |
 | `--pools` | `pack-io-pools` | 分段无线内存，需要本机 EFI 观察记录 |
 
 驱动逻辑见 [OpdInteractive.h](OpdInteractive.h)、[交互背光补丁](../../patches/opd2511-16g/interactive-panel.patch) 和 [EFI 内存统计](radio_survey.h)。
@@ -214,8 +217,9 @@ python3 -B "$T/system_ro.py" verify --late-panel
 python3 -B "$T/system_ro.py" verify --controls
 python3 -B "$T/system_ro.py" verify --interactive
 python3 -B "$T/system_ro.py" verify --trace-queue
+python3 -B "$T/system_ro.py" verify --cancel-guard
 python3 -B "$T/system_ro.py" verify --pools
-for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-pools; do
+for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-guard io-pools; do
   python3 -B "$T/check_board_image.py" "$mode" || break
 done
 ```
@@ -234,6 +238,7 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 | 实测按键对照，关闭背光控制 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-buttons` |
 | 修订版按键对照 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-press` |
 | 队列诊断和手势背光，待确认画面 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-trace` |
+| 主屏取消与手势背光，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-guard` |
 | 分段无线内存，待实测 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-pools` |
 
 早期 `--session`、`smp` 和 `touch-debug` 使用 CPU 传帧，`gpu` 允许 CPU 回退，仅保留作历史对照。现在的桌面和外设试验只用 GPU 传帧。

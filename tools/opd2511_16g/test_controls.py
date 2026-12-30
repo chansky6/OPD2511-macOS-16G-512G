@@ -272,6 +272,7 @@ class PackageTests(unittest.TestCase):
         for name, prior, panel, radio in (
             ("io-press", "io-lock", False, False),
             ("io-light", "io-late", True, False),
+            ("io-guard", "io-trace", True, False),
             ("io-radio", "io-wifi", False, True),
             ("io-combo", "io-live", True, True),
         ):

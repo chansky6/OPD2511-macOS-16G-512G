@@ -90,7 +90,7 @@ volatile unsigned opd_gpu_waiting = 0, opd_gpu_error = 0;
     return src
 
 
-def retry_queue(src):
+def retry_queue(src, *, cancel_guard=False):
     """Retry a deferred offer even if there is no longer a vsync subscriber."""
     for old, new in (
         ("if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;",
@@ -107,28 +107,39 @@ def retry_queue(src):
     ):
         require(src.count(old) == 1, "unexpected display timer")
         src = src.replace(old, new)
+    if cancel_guard:
+        # Only the primary display sets the pending flag in kickOnce(). The
+        # family can discard a deferred request before the GPU accepts it.
+        # In-flight GPU work is tracked separately by offers vs completions.
+        reset = "gpuRequest=nullptr;transferred=false;pendingSwapTime=0;timedKickDeferred=false;"
+        require(src.count(reset) == 1 and src.index(reset) > src.index("bool cancelSwapsAfterTimeout()"),
+                "unexpected cancelled swap cleanup")
+        src = src.replace(reset, reset + "\n        if(primary)opd_gpu_waiting=0;")
     return src
 
 
-def stage(work, gop, *, retry=False):
+def stage(work, gop, *, retry=False, cancel_guard=False):
+    require(not cancel_guard or retry, "cancellation guard requires queue retry")
     source = gop / "NativeLegacyDisplay.cpp"
     code = display(source.read_text())
-    source.write_text(retry_queue(code) if retry else code)
+    source.write_text(retry_queue(code, cancel_guard=cancel_guard) if retry else code)
     header = Path(__file__).with_name("OpdGpuProgress.h")
     (work / "iceland/package" / header.name).write_bytes(header.read_bytes())
     apply_patch(work / "iceland", "opd2511-16g/gpu-only-watch.patch")
 
 
-def verify(base, kernel, *, paced=False, retry=False):
+def verify(base, kernel, *, paced=False, retry=False, cancel_guard=False):
+    require(not cancel_guard or retry, "cancellation guard requires queue retry")
     driver = kernel.parents[1] / "tree/build/native-legacy-display"
     source = (driver / "NativeLegacyDisplay.cpp").read_text()
     reference = base / "checkouts/UniXNU/drivers/GopFramebuffer"
     expected = display(subprocess.check_output(
         ["git", "-C", reference, "show", "HEAD:NativeLegacyDisplay.cpp"], text=True))
     if retry:
-        expected = retry_queue(expected)
+        expected = retry_queue(expected, cancel_guard=cancel_guard)
     for start, stop in (("    void armVsync() {", "    void startVsync() {"),
-                        ("    void kickSwapQueue() override {", "    void kickOnce() {")):
+                        ("    void kickSwapQueue() override {", "    void kickOnce() {"),
+                        ("    bool cancelSwapsAfterTimeout() override {", "    // macOS: the family calls this slot")):
         require(source[source.index(start):source.index(stop)] ==
                 expected[expected.index(start):expected.index(stop)], "wrong GPU retry policy")
     begin, end = "    void kickOnce() {", "    // Hands the pending head"
