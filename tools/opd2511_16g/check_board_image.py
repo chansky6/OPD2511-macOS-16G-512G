@@ -135,6 +135,12 @@ def check(mode):
         metal.check_delta(metal.unpack((metal.RUNTIME/"desktop-addon.bin").read_bytes()),files,cached=True)
     require(not any(key.startswith(("firmware/audio/", "Library/Audio/")) for key in files),
             "unexpected audio file")
+    if mode in board_io.DESKTOP_MODES:
+        import board_wifi
+        require(not any(k.startswith(("firmware/bt/", "firmware/wifi/")) for k in files)
+                and not set(files).intersection((board_wifi.EXE, board_wifi.JOB, board_wifi.CONFIG))
+                and not {"wifi", "bt"} & {w.partition("=")[0] for w in args.split()},
+                "desktop isolation contains a wireless runtime")
     print(mode, report["temporary"], len(img), len(args), report["controls"], "validated")
 
 

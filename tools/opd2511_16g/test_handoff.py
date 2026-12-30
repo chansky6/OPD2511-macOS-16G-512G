@@ -12,6 +12,22 @@ import handoff
 
 
 class EntryTreeTests(unittest.TestCase):
+    def test_window_rejects_a_different_adt_size_or_floor(self):
+        import native
+        fields = {b"darwinboot-memory-size": struct.pack("<Q", 6 << 30),
+                  b"darwinboot-memory-floor": struct.pack("<Q", 0x8d0000000)}
+        self.assertEqual(native.BASE, 0x8d0004000)
+        handoff.check_memory_window(fields)
+        for name in fields:
+            for bad in (None, bytes(4), struct.pack("<Q", 8 << 30), struct.pack("<Q", 16 << 30)):
+                changed = fields.copy()
+                if bad is None:
+                    del changed[name]
+                else:
+                    changed[name] = bad
+                with self.assertRaisesRegex(ValueError, "memory"):
+                    handoff.check_memory_window(changed)
+
     def test_an_early_reset_or_a_late_mount_is_not_a_diagnostic_pass(self):
         from simulate import verify_trace
         stages = {"_arm_init": 1, "_kernel_bootstrap": 2, "_bsd_init": 3,
@@ -94,6 +110,13 @@ class PackedDiskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tree = handoff.make_adt(build.OUT / "verified/opd2511.dtb", Path(tmp))
         self.assertEqual(handoff.check_smp_tree(tree), 8)
+        for key, old, new in ((b"darwinboot-memory-size", 6 << 30, 8 << 30),
+                              (b"darwinboot-memory-floor", 0x8d0000000, 0x8c0000000)):
+            orig = struct.pack("<32sIQ", key, 8, old)
+            wrong = tree.replace(orig, struct.pack("<32sIQ", key, 8, new), 1)
+            self.assertNotEqual(wrong, tree)
+            with self.assertRaisesRegex(ValueError, "memory"):
+                handoff.check_smp_tree(wrong)
         for key, old, new in [(b"reg", 0x10100, 0x500), (b"cluster-type", 80, 69),
                               (b"timebase-frequency", 19200000, 24000000)]:
             orig = struct.pack("<32sII", key, 4, old)

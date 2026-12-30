@@ -48,11 +48,11 @@ ColorOS 在 A 槽，Fastboot 报告 A 成功、B 不可启动。保留两槽及�
 - `out/opd2511-install/shngroot/root.img` 为 17466130432 字节。Mac 端核对了 OS、SystemOS、App 三个镜像的 SHA-384、SHA-256 和 APFS UUID，整包 SHA-256 为 `221d18c76ccd6bcc0ec9141508ef109a254783d029b04e3401993450440ccc7a`。
 - Fastboot 35.0.2 向 `unixnu` 写入 33 段，发送和写入均返回成功。未执行整分区设备端回读。刷写记录位于 `out/opd2511-install/physical/tool35/`。已安装设备正常试启动不需要再传系统卷。
 - 在 `out/opd2511-storage-read/` 下，软件显示包位于 `system-display/candidate/`，修复驱动后的 Adreno 包位于 `system-gpu-abi/`，带 60 Hz 软件刷新和空闲诊断的包位于 `system-idle-panel/`。EFI 重新校验高位内存和 `0xc5000000` 的 128 KiB DMA 区。XNU 校验两份 GPT 和完整的 4096 字节 SHNGROOT 头，只允许读取指定系统范围。UFS 写入、同步和持久日志关闭。
-- 临时 Data 卷以 64 GiB 的稀疏种子为基础，新增内容按需保存在 XNU 可用的 6 GiB 内存中。旧包修改页和索引合计上限 1 GiB，`io-data` 为 2 GiB。分配失败会向上层返回错误，重启后修改丢失。单核与八核版本都使用 4 KiB 页。诊断包分别定时 180 秒和 420 秒，桌面测试包定时 900 秒。异常时仍可能提前重启或停住。
+- 临时 Data 卷以 64 GiB 的稀疏种子为基础，新增内容按需保存在 XNU 可用的 6 GiB 内存中。旧包修改页和索引合计上限 1 GiB，`io-data`、`io-reclaim`、`io-desktop` 和 `io-reason` 为 2 GiB。分配失败会向上层返回错误，重启后修改丢失。单核与八核版本都使用 4 KiB 页。诊断包分别定时 180 秒和 420 秒，桌面测试包定时 900 秒。异常时仍可能提前重启或停住。
 
 ## 桌面启动与临时卷诊断
 
-`io-data` 位于 `system-data/io-data`，保留八核、触控、纯 GPU 传帧和 900 秒回退。系统卷和固件保持只读。暂不做双指或三指手势，先单指检查菜单栏、Dock 和苹果菜单。静置约 20 秒，拍下右上角的五行读数。如果桌面一直更新，诊断框可能不会出现。
+关闭无线的桌面对照使用 `system-data/io-desktop`，不加载 Wi-Fi 和蓝牙固件，双指不会启动无线。保留八核、触控、纯 GPU 传帧和 900 秒回退。系统卷保持只读。暂不做双指或三指手势，先单指检查菜单栏、Dock 和苹果菜单。静置约 20 秒，拍下右上角的五行读数。如果桌面一直更新，诊断框可能不会出现。
 
 | 位置 | 含义 |
 | --- | --- |
@@ -62,7 +62,26 @@ ColorOS 在 A 槽，Fastboot 报告 A 成功、B 不可启动。保留两槽及�
 | 第三行 `SWAP` | 图形交换次数，与第二行的虚拟内存交换分开统计 |
 | 第四行 `MB`、`E` | 当前常驻的初始页、修改页和索引合计 MiB，以及失败请求总数 |
 
-`io-data` 只更改这一版的内存盘和压缩配置，不扩大 EFI 内存范围。对照见[临时数据卷与桌面启动](../../docs/OPD2511-16G-PROGRESS.md#临时数据卷与桌面启动)。只在后续无线测试时执行[分阶段无线诊断](#分阶段无线诊断)。
+`io-data` 禁用交换后出现过提前重启，仅保留作离线对照。`io-reclaim` 使用同一内核，恢复默认交换。这两版均出现过提前重启。`io-desktop` 在默认交换配置下移除无线启动参数和运行文件。三版均不扩大 EFI 内存范围。对照见[临时数据卷与桌面启动](../../docs/OPD2511-16G-PROGRESS.md#临时数据卷与桌面启动)。只在后续无线测试时执行[分阶段无线诊断](#分阶段无线诊断)。
+
+如需在开发机复现容量边界，可在仓库根目录运行下列可选测试。它用相同的两版驱动和模拟数据，实际分配到 1 GiB、2 GiB 上限，另需分配器和检测工具的内存。每轮先释放上轮分配的页面。测试不会连接平板。常规源码测试只模拟接近上限的计数，并验证回收、短传输和范围检查。
+
+```sh
+OPD2511_RAM_PRESSURE=1 python3 -B tools/opd2511_16g/test_ram_data.py
+```
+
+### 重启提示
+
+`system-reason/io-reason` 保留 `io-desktop` 的启动参数和运行组件。确认菜单可操作后，三指同时按住空白处约两秒，记录单行 `DATA CAP OOM FREE SW E`。松手后状态行继续尝试刷新约四秒。各数值与上表同义，`E` 为 Data 失败次数。此版不运行无线工作线程，空闲诊断里的 `WIFI WAIT` 无需触发。
+
+| 读数 | 触发路径 |
+| --- | --- |
+| `RESET GPU STOP` | 已完成过传帧，图形保护已触发，等待原有重启时限 |
+| `RESET XNU PANIC` | 进入内核异常处理或内核异常重启 |
+| `RESET SYSTEM REQUEST` | 平台收到系统重启请求 |
+| `TIMER DUE` | 900 秒计时进入最后五秒 |
+
+显示行与 USB 枚举分别记录。回连时间包括启动流程和人工操作。若未见文字，不根据回连时刻推断具体重启路径。诊断不会读取桌面像素、持久记录日志或禁用看门狗。
 
 ## 实机记录
 
@@ -155,6 +174,9 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | 20:38:10 | `io-stage` | 壁纸可刷新，第 435 秒 GPU 完成 809 帧，第 555 秒仍在等 Dock。三指状态遮住了第三行。约 747 秒后回到 Fastboot，A 槽正常。 |
 | 20:57:36 | `io-session` | 苹果菜单可用。由 `READY` 转为 `WIFI ERR START F0 E-19 C0 M0 S0 B0`。定时重启后使用者按键进入 Fastboot。 |
 | 21:23:24 | `io-peach` | 只有壁纸和局部交互。Data 报错累计至 506629。约 942 秒后自行进入 Fastboot。经普通重启，ADB 已确认 ColorOS A 槽启动完成。 |
+| 21:56:46 | `io-data` | 出现菜单栏、Dock。设备随后自行重启，使用者按键回到 Fastboot，USB 断开约 257 秒。A 槽与分区大小未变。 |
+| 22:07:56 | `io-reclaim` | 苹果菜单可打开，菜单栏和 Dock 可见。无线显示 `READY`。双指长按之后仍能操作一段时间，随后自行重启。USB 约 322 秒后回连，ADB 确认 ColorOS A 槽启动完成。 |
+| 22:22:14 | `io-desktop` | 桌面正常，空闲面板短暂可见，没读到数值。突然自行重启后使用者按键进入 Fastboot。USB 在约 359 秒后回连，A 槽和分区大小未变。 |
 
 - [OpdPowerKey.h](OpdPowerKey.h) 区分短按、长按和读数失败。早期 `io-lock` 在 HID 回调中连续提交 Control + Command + Q 的按下与释放报告，实机只闪了一下。修订后的 [OpdLock.inc](OpdLock.inc) 已在 `io-press` 上确认有效。
 - `io-late` 在 WindowServer 和 Dock 连续运行至少 3 秒、且期间至少新增两次 GPU 传帧完成后才探测背光。双芯片初始读数必须相同且在 1–2047 内。注册时保留当前亮度，忽略零值请求，非零请求限制在 96–2047。I²C 出错后停止写入。逻辑见 [OpdPanel.h](OpdPanel.h)。
@@ -190,9 +212,9 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 
 ### 分阶段无线诊断
 
-`io-data` 延续 `io-peach` 的无线配置。无线包目前只允许 `io-data` 上机，`io-peach` 保留用于离线对照。`io-stage` 与 `io-session` 保留用于离线对照，均缺少本机 PCI 设备项。这些版本均保留 `io-guard` 的主屏取消保护。无线内存在 EFI 阶段预留，驱动等到手势通过检查后才操作无线芯片。无线试验关闭背光控制和声音。**三指查看状态，双指才启动无线**，与背光版手势的用途不同。
+`io-reclaim` 延续 `io-peach` 的无线配置。无线包目前只允许 `io-reclaim` 上机，`io-peach` 与 `io-data` 保留用于离线对照。`io-stage` 与 `io-session` 保留用于离线对照，均缺少本机 PCI 设备项。这些版本均保留 `io-guard` 的主屏取消保护。无线内存在 EFI 阶段预留，驱动等到手势通过检查后才操作无线芯片。无线试验关闭背光控制和声音。**三指查看状态，双指才启动无线**，与背光版手势的用途不同。
 
-1. 在 Mac 上运行 `python3 -B tools/opd2511_16g/check_board_image.py io-data`，按前述步骤单次临时启动。先只用单指。如果停在壁纸，静置约 20 秒，记录五行读数。如果出现菜单栏和 Dock，单指开关苹果菜单。
+1. 在 Mac 上运行 `python3 -B tools/opd2511_16g/check_board_image.py io-reclaim`，按前述步骤单次临时启动。先只用单指。如果停在壁纸，静置约 20 秒，记录五行读数。如果出现菜单栏和 Dock，单指开关苹果菜单。
 2. 空白处用三指按住约 2 秒，松开，记录 `WIFI` 一行。`READY` 表示桌面进程和控制器已就绪，仍在等手势。`ERR` 后的词标记发生错误的阶段。只做对照时，保持单指操作，跳过下一步。
 3. 确认苹果菜单能开关且状态为 `READY` 后，先松开所有手指至少 1 秒，双指按住空白处 3 秒，松开后单指滑动，再松开。启动需要新的触控报告和 GPU 帧。工作线程等候约 12 分钟后停止，若此时显示 `ERR DESK` 或 `ERR READY`，说明等待结束，无线芯片没有上电。请勿登录或输入网络密码。
 4. 再次三指按住约 2 秒，观察 `WIFI` 一行。状态行仅在 GPU 已完成传帧且没有新任务占用屏幕时绘制。观察控制中心的开关和网络列表，勿记录网络名称。
@@ -206,9 +228,9 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 
 `UP` 单独不能证明系统开关可用或能联网。固件阶段和扫描统计按约 5 秒的周期刷新。若平板异常发热或停止响应，请停止操作并按下文恢复。
 
-`io-session`、`io-peach` 和 `io-data` 的第三行把 `PENDING`、`REJECT`、`WHY` 简写为 `P`、`R`、`W`。第四行 `LOGIN`、`SET`、`UI`、`CC` 分别统计 loginwindow、Setup Assistant、SystemUIServer、ControlCenter 的启动和退出次数。`MB` 为内存盘常驻量，单位 MiB，包含初始内容。`E` 为内存盘请求失败次数。第五行的 `E` 仍指无线错误。三指手势只刷新第五行。
+`io-session`、`io-peach`、`io-data` 和 `io-reclaim` 的第三行把 `PENDING`、`REJECT`、`WHY` 简写为 `P`、`R`、`W`。第四行 `LOGIN`、`SET`、`UI`、`CC` 分别统计 loginwindow、Setup Assistant、SystemUIServer、ControlCenter 的启动和退出次数。`MB` 为内存盘常驻量，单位 MiB，包含初始内容。`E` 为内存盘请求失败次数。第五行的 `E` 仍指无线错误。三指手势只刷新第五行。
 
-`io-peach` 和 `io-data` 最后一行增加十六进制 `D`。从低位到高位依次表示已读取 AMSS、区域数据库、板级数据、M3、辅助微码、QDSS 配置。`D3f` 表示六份文件都曾被取到，不代表芯片已接受配置。只有 `S` 增加才表示驱动报告扫描完成，`B` 为当前网络数。单独核对系统开关和列表。不要发送或记录网络名及密码。
+`io-peach`、`io-data` 和 `io-reclaim` 最后一行增加十六进制 `D`。从低位到高位依次表示已读取 AMSS、区域数据库、板级数据、M3、辅助微码、QDSS 配置。`D3f` 表示六份文件都曾被取到，不代表芯片已接受配置。只有 `S` 增加才表示驱动报告扫描完成，`B` 为当前网络数。单独核对系统开关和列表。不要发送或记录网络名及密码。
 
 构建需要 `../pad5mac/work/checkouts/UniXNU-sheng/drivers/Ath12kWifi/out/ath12k-src`、`ath12k-wifi-macos27` 缓存及原始符号映射。版本和补丁来源见[设备匹配](../../docs/OPD2511-16G-PROGRESS.md#wcn7860-设备匹配)。
 
@@ -223,7 +245,10 @@ GPU 客户端超过约 90 秒未接受待传画面、已接收的帧超过约 30
 | `--staged-radio` | `pack-io-stage` | 分段无线内存、手势后启动无线、三指状态行，旧版仅离线 |
 | `--session-status` | `pack-io-session` | 增加登录和临时数据卷计数，修正三指状态行覆盖，旧版仅离线 |
 | `--peach` | `pack-io-peach` | WCN7860、手势启动和 QDSS 状态，旧版仅离线 |
-| `--ram-data` | `pack-io-data` | 临时卷回收、2 GiB 修改上限，保留内存压缩并请求关闭交换 |
+| `--ram-data` | `pack-io-data` | 临时卷回收、2 GiB 修改上限，关闭交换，仅离线 |
+| 同一 `--ram-data` 内核 | `pack-io-reclaim` | 保留回收与上限，恢复默认交换配置 |
+| 同一 `--ram-data` 内核 | `pack-io-desktop` | 默认交换，移除无线启动参数和运行文件 |
+| `--reset-notice` | `pack-io-reason` | 纯桌面包，增加三指内存读数和重启提示 |
 
 驱动逻辑见 [OpdInteractive.h](OpdInteractive.h)、[交互背光补丁](../../patches/opd2511-16g/interactive-panel.patch) 和 [EFI 内存统计](radio_survey.h)。
 
@@ -272,7 +297,7 @@ python3 -B "$T/system_ro.py" verify --pools
 python3 -B "$T/system_ro.py" verify --staged-radio
 python3 -B "$T/system_ro.py" verify --session-status
 python3 -B "$T/system_ro.py" verify --peach
-for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-guard io-pools io-fit io-stage io-session io-peach io-data; do
+for mode in io-press io-light io-radio io-combo io-ready io-wake io-trace io-guard io-pools io-fit io-stage io-session io-peach io-data io-reclaim io-desktop io-reason; do
   python3 -B "$T/check_board_image.py" "$mode" || break
 done
 ```
@@ -292,7 +317,9 @@ python3 -B tools/opd2511_16g/launch.py --enter-bootloader "${ANDROID_SERIAL:?请
 | 修订版按键对照 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-press` |
 | 队列诊断和手势背光，待确认画面 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-trace` |
 | 实测桌面、触控和手势背光 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-guard` |
-| 临时卷与桌面状态，关闭背光控制，无线等待手势 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-data` |
+| 内存读数和重启原因，关闭无线、背光控制和声音 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-reason` |
+| 临时卷与纯桌面对照，关闭无线、背光控制和声音 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-desktop` |
+| 临时卷与桌面状态，关闭背光控制，无线等待手势 | `python3 -B tools/opd2511_16g/launch.py --boot-adreno --performance io-reclaim` |
 
 早期 `--session`、`smp` 和 `touch-debug` 使用 CPU 传帧，`gpu` 允许 CPU 回退，仅保留作历史对照。现在的桌面和外设试验只用 GPU 传帧。
 

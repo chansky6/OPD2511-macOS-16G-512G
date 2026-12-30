@@ -43,7 +43,9 @@ CANCEL = storage_read.OUT / "system-cancel"
 STAGED = storage_read.OUT / "system-staged"
 QUEUE_DIRS = {"io-trace": TRACE, "io-guard": CANCEL, "io-pools": POOLS,
               "io-fit": POOLS, "io-stage": STAGED, "io-session": storage_read.OUT / "system-session",
-              "io-peach": storage_read.OUT / "system-peach", "io-data": storage_read.OUT / "system-data"}
+              "io-peach": storage_read.OUT / "system-peach",
+              **dict.fromkeys(board_io.DATA_MODES, storage_read.OUT / "system-data"),
+              "io-reason": storage_read.OUT / "system-reason"}
 TOUCH_MODES = ("touch", "touch-debug", *GPU_MODES)
 PERFORMANCE_MODES = ("smp", "gpu", *TOUCH_MODES)
 DISPLAY_ARGS = (
@@ -219,7 +221,9 @@ def packed_gpt(target):
 
 
 def verify(binary, *, monitor=False, idle=False, performance=False, interactive=False, trace_queue=False,
-           pools=False, cancel_guard=False, session_status=False, peach_radio=False, ram_data=False):
+           pools=False, cancel_guard=False, session_status=False, peach_radio=False, ram_data=False,
+           reset_notice=False):
+    require(not reset_notice or ram_data, "reset notices require the Data counter kernel")
     require(not ram_data or peach_radio, "RAM Data trial requires the WCN7860 desktop")
     require(not peach_radio or session_status, "Peach requires session status")
     require(not session_status or (pools and cancel_guard), "session status requires staged radio")
@@ -235,7 +239,7 @@ def verify(binary, *, monitor=False, idle=False, performance=False, interactive=
             if session_status:
                 expected = board_io.PEACH_KERNEL if peach_radio else board_io.SESSION_KERNEL
                 if ram_data:
-                    expected = board_io.DATA_KERNEL
+                    expected = board_io.REASON_KERNEL if reset_notice else board_io.DATA_KERNEL
         require(performance and build.digest(binary) == expected,
                 "unverified survey kernel")
     profile = build.verify_kernel(binary, gpt_reader=True, readonly_root=True)
@@ -243,6 +247,7 @@ def verify(binary, *, monitor=False, idle=False, performance=False, interactive=
     require(b"OPD2511-QEMU-ONLY" not in data, "simulator storage cannot run on hardware")
     require(b"OPD2511: volatile Data 64 GiB, RAM only" in data,
             "missing large Data disk RAM write support")
+    require((b"RESET XNU PANIC" in data) == reset_notice, "wrong reset notice kernel")
     require((b"OPD2511: reclaimable RAM Data, limit 2048 MiB" in data) == ram_data,
             "wrong RAM Data version")
     require(all(mark in data for mark in (b"XNU PANIC", b"LAUNCHD LOADED", b"DATA READY",
@@ -286,7 +291,8 @@ def verify_profile(kernel, mode, *, monitor, panel):
                   interactive=mode in (*board_io.INTERACTIVE_MODES, *board_io.SPLIT_RADIO),
                   trace_queue=mode in board_io.QUEUE_MODES, pools=mode in board_io.SPLIT_RADIO,
                   cancel_guard=mode in board_io.CANCEL_MODES, session_status=mode in board_io.SESSION_RADIO,
-                  peach_radio=mode in board_io.PEACH_MODES, ram_data=mode == "io-data")
+                  peach_radio=mode in board_io.PEACH_MODES, ram_data=mode in board_io.DATA_MODES,
+                  reset_notice=mode == "io-reason")
 
 
 def pins():
@@ -474,16 +480,18 @@ if __name__ == "__main__":
     parser.add_argument("--staged-radio", action="store_true", help="defer Wi-Fi until a desktop gesture, enable status on demand")
     parser.add_argument("--session-status", action="store_true", help="staged radio with login and Data counters")
     parser.add_argument("--peach", action="store_true", help="gesture-gated WCN7860 hw2.0 and QDSS configuration")
-    parser.add_argument("--ram-data", action="store_true", help="reclaimable RAM Data with swap disabled")
+    parser.add_argument("--ram-data", action="store_true", help="shared reclaimable Data kernel for io-data and io-reclaim")
+    parser.add_argument("--reset-notice", action="store_true", help="report reset path after desktop handoff")
     args = parser.parse_args()
     board_flags = (args.board, args.late_panel, args.controls, args.interactive,
                    args.trace_queue, args.cancel_guard, args.pools, args.staged_radio, args.session_status, args.peach,
-                   args.ram_data)
+                   args.ram_data, args.reset_notice)
     peripherals = any(board_flags)
     if args.input_monitor or args.gpu_only or args.gpu_paced or peripherals:
         choices = (args.performance, args.input_monitor, args.gpu_only, args.gpu_paced, *board_flags)
         if args.action not in ("build", "verify") or sum(choices) != 1:
             parser.error("select only one kernel for build or verify")
+        args.ram_data |= args.reset_notice
         args.peach |= args.ram_data
         args.session_status |= args.peach
         args.staged_radio |= args.session_status
@@ -531,7 +539,7 @@ if __name__ == "__main__":
                     if args.session_status:
                         panel_mode = "io-peach" if args.peach else "io-session"
                         if args.ram_data:
-                            panel_mode = "io-data"
+                            panel_mode = "io-reason" if args.reset_notice else "io-data"
                 elif args.cancel_guard:
                     panel_mode = "io-guard"
                 base = QUEUE_DIRS.get(panel_mode, INTERACTIVE)
@@ -542,7 +550,8 @@ if __name__ == "__main__":
                             late_panel=args.late_panel or args.controls or args.interactive,
                             controls=args.controls or args.interactive, interactive=args.interactive,
                             trace_queue=args.trace_queue, pools=args.pools, cancel_guard=args.cancel_guard,
-                            session_status=args.session_status, peach_radio=args.peach, ram_data=args.ram_data)
+                            session_status=args.session_status, peach_radio=args.peach, ram_data=args.ram_data,
+                            reset_notice=args.reset_notice)
     if peripherals:
         import board_firmware
         mode = "io-light" if args.controls else "io-late" if args.late_panel else "io-lock"
@@ -562,7 +571,8 @@ if __name__ == "__main__":
                             idle=args.idle or args.session, performance=args.performance,
                             interactive=args.interactive, trace_queue=args.trace_queue, pools=args.pools,
                             cancel_guard=args.cancel_guard, session_status=args.session_status,
-                            peach_radio=args.peach, ram_data=args.ram_data), indent=2))
+                            peach_radio=args.peach, ram_data=args.ram_data,
+                            reset_notice=args.reset_notice), indent=2))
     if args.action in ("pack", "pack-adreno"):
         print(json.dumps(pack(adreno=args.action == "pack-adreno", monitor=args.monitor,
                               extended=args.extended, idle=args.idle, session=args.session), indent=2))

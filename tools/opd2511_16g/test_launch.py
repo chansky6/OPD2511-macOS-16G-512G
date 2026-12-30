@@ -121,10 +121,13 @@ class LaunchTests(unittest.TestCase):
             ("io-stage", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
             ("io-session", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
             ("io-data", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-reclaim", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-reason", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
+            ("io-desktop", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
             ("io-peach", [[0xb0300000,70<<20],[0xc5200000,20<<20],[0xc4900000,6<<20]], "lzma"),
         ):
             board = dict(buttons, performance=name, temporary=launch.PERF_SHA[name],
-                         ram_data_limit_bytes=(2 if name == "io-data" else 1) << 30,
+                         ram_data_limit_bytes=(2 if name in ("io-data", "io-reclaim", "io-desktop", "io-reason") else 1) << 30,
                          controls=board_io.profile(name), kernel=board_io.kernel_sha(name),
                          board_dma=address, compression=compression, dma="0xc5000000")
             launch.check_package(board, adreno=True, performance=name)
@@ -144,9 +147,11 @@ class LaunchTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         launch.check_package(dict(board, controls=board_io.profile("io-trace")),
                                              adreno=True, performance=name)
-                if name in ("io-pools", "io-fit", "io-stage", "io-session", "io-peach", "io-data"):
+                if name in ("io-pools", "io-fit", "io-stage", "io-session", "io-peach", "io-data", "io-reclaim", "io-desktop", "io-reason"):
                     expected = {"io-stage": launch.STAGE_BASE, "io-session": launch.SESSION_BASE,
-                                "io-peach": launch.PEACH_BASE, "io-data": launch.DATA_BASE}.get(name, launch.POOL_BASE)
+                                "io-peach": launch.PEACH_BASE, "io-data": launch.DATA_BASE,
+                                "io-reclaim": launch.DATA_BASE, "io-desktop": launch.DATA_BASE,
+                                "io-reason": launch.REASON_BASE}.get(name, launch.POOL_BASE)
                     with self.assertRaises(ValueError):
                         launch.check_package(dict(board, compression="efi" if name != "io-pools" else "lzma"),
                                              adreno=True, performance=name)
@@ -165,13 +170,30 @@ class LaunchTests(unittest.TestCase):
                                    dict(temporary=launch.PERF_SHA["io-session"])):
                         with self.assertRaises(ValueError):
                             launch.check_package(dict(board, **change), adreno=True, performance=name)
-                if name == "io-data":
+                if name == "io-reason":
+                    self.assertFalse(board["controls"]["wifi"] or board["controls"]["sound"])
+                    for change in (dict(controls=board_io.profile("io-desktop")),
+                                   dict(temporary=launch.PERF_SHA["io-desktop"]),
+                                   dict(kernel=board_io.DATA_KERNEL), dict(board_dma=None)):
+                        with self.assertRaises(ValueError):
+                            launch.check_package(dict(board, **change), adreno=True, performance=name)
+                if name == "io-desktop":
+                    self.assertFalse(board["controls"]["wifi"] or board["controls"]["sound"])
+                    for change in (dict(controls=board_io.profile("io-reclaim")),
+                                   dict(ram_data_limit_bytes=1 << 30), dict(board_dma=None),
+                                   dict(temporary=launch.PERF_SHA["io-reclaim"])):
+                        with self.assertRaises(ValueError):
+                            launch.check_package(dict(board, **change), adreno=True, performance=name)
+                if name in ("io-data", "io-reclaim"):
                     self.assertEqual(board["controls"], board_io.profile("io-peach"))
+                    other = "io-data" if name == "io-reclaim" else "io-reclaim"
+                    with self.assertRaises(ValueError):
+                        launch.check_package(dict(board, temporary=launch.PERF_SHA[other]), adreno=True, performance=name)
                     for change in (dict(ram_data_limit_bytes=1 << 30), dict(kernel=board_io.PEACH_KERNEL),
                                    dict(temporary=launch.PERF_SHA["io-peach"])):
                         with self.assertRaises(ValueError):
                             launch.check_package(dict(board, **change), adreno=True, performance=name)
-                if name in ("io-stage", "io-session", "io-peach", "io-data"):
+                if name in ("io-stage", "io-session", "io-peach", "io-data", "io-reclaim"):
                     self.assertTrue(board["controls"]["manual_radio"] and board["controls"]["cancel_guard"])
                     self.assertFalse(board["controls"]["sound"] or board["controls"]["backlight"])
                     for change in (dict(controls=board_io.profile("io-fit")),

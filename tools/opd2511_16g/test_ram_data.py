@@ -20,6 +20,40 @@ class RamDataTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 system_ro.performance_args(words + " " + arg, "io-data")
 
+    def test_reclaim_restores_only_default_vm_policy(self):
+        import board_io
+        base = base_args()
+        mode = "io-reclaim"
+        line = system_ro.performance_args(base, mode)
+        self.assertEqual(line, system_ro.performance_args(base, "io-peach"))
+        self.assertEqual(line + " vm_compressor=2", system_ro.performance_args(base, "io-data"))
+        self.assertEqual(board_io.data_limit(mode), 2 << 30)
+        self.assertEqual(board_io.kernel_sha(mode), board_io.DATA_KERNEL)
+        self.assertEqual(board_io.profile(mode), board_io.profile("io-data"))
+        self.assertEqual(system_ro.QUEUE_DIRS[mode], system_ro.QUEUE_DIRS["io-data"])
+        for extra in ("vm_compressor=2", "vm_compressor=4", "data-persist=1", "data-reset=1"):
+            with self.assertRaises(ValueError):
+                system_ro.performance_args(base + " " + extra, mode)
+
+    def test_desktop_has_no_wireless_start_path(self):
+        import board_io
+        base = base_args()
+        mode = "io-desktop"
+        args = system_ro.performance_args(base, mode).split()
+        expected = system_ro.performance_args(base, "io-reclaim").split()
+        expected.remove("wifi=3")
+        self.assertEqual(args, expected)
+        self.assertFalse(set(w.split("=")[0] for w in args) & {"bt", "wifi", "audio", "adsp"})
+        self.assertNotIn(mode, board_io.RADIO_MODES)
+        self.assertFalse(board_io.profile(mode)["wifi"])
+        self.assertFalse(board_io.profile(mode).get("manual_radio"))
+        self.assertEqual(board_io.data_limit(mode), 2 << 30)
+        self.assertEqual(board_io.kernel_sha(mode), board_io.DATA_KERNEL)
+        self.assertEqual(board_io.dma(mode), board_io.dma("io-reclaim"))
+        for extra in ("wifi=3", "audio=3", "bt=2", "vm_compressor=2", "data-persist=1"):
+            with self.assertRaises(ValueError):
+                system_ro.performance_args(base + " " + extra, mode)
+
     def test_actual_seed_or_standalone_fixture(self):
         here = Path(__file__).resolve().parent
         ram = ROOT / "out/opd2511-16g/UniXNU/drivers/RamBlock"
@@ -43,3 +77,7 @@ struct SeedDisk {
                             "-fsanitize=address,undefined", "-isystem", ram,
                             here / "test_ram_data.cpp", "-o", exe], check=True)
             subprocess.run([exe], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -360,11 +360,15 @@ def check_kernel(kernel, mode):
         message = b"WIFI %s%s F%u E%d" if mode in board_io.MANUAL_RADIO else b"WIFI %x PAGES %u MISS"
         require(b"OPD2511 three DMA pools ready" in data and message in data,
                 "missing disjoint radio buffers or progress counters")
-        if mode == "io-data":
+        if mode in board_io.DATA_MODES:
             require(all(s in data for s in (b"OPD2511: reclaimable RAM Data, limit 2048 MiB",
                     b"DATA %u CAP%u OOM%u SW%u FREE%u R%u", b"_opd_ram_peak", b"_opd_ram_cap",
                     b"_opd_ram_oom", b"_opd_ram_reclaim", b"NativeRamBlock7doUnmap")),
                     "missing Data cap, reclaim or allocation counters")
+        if mode == "io-reason":
+            require(all(s in data for s in (b"RESET XNU PANIC", b"RESET SYSTEM REQUEST",
+                    b"RESET GPU STOP", b"TIMER DUE", b"_opd2511_notice",
+                    b"DATA%u CAP%u OOM%u FREE%u SW%u E%u")), "wrong reset diagnostics")
         if mode in board_io.PEACH_MODES:
             import native
             import peach

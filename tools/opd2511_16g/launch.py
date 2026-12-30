@@ -40,10 +40,14 @@ STAGE_BASE = BOARD_BASE.with_name("system-staged")
 SESSION_BASE = BOARD_BASE.with_name("system-session")
 PEACH_BASE = BOARD_BASE.with_name("system-peach")
 DATA_BASE = BOARD_BASE.with_name("system-data")
+REASON_BASE = BOARD_BASE.with_name("system-reason")
 PACED_KERNEL = "2b70cd9fc9079ce38dc28ef65edbff03486a47fb55d959db7abef8f85871fdc7"
 GPU_ONLY_KERNEL = "396775010515c832f68c728bf2fb3f277c844ee94f8aa98a555fdd5850afb5dc"
 INPUT_KERNEL = "fe7156e4519fc0b6161006e9200cdf1d06e61d8b8d25bb479eae54b46bd23ae1"
 PERF_SHA = {
+    "io-reason": "5b07c608e77cca42b06c6aabbded7e81ac4934836ec8b68952035635ca85588b",
+    "io-desktop": "4faf5d33415ba05a2726dff6ba812f4f8fc5621a6b996d4c281a56f2efb5fd5e",
+    "io-reclaim": "a39a8140ba80afdbb84047f6ee93ed1b7ba179131b485880c5282feefe854397",
     "io-data": "081e1c5f180fb3e495930d283fbce7e0f3e0e8c1511918ffcbded86534ae1f11",
     "io-peach": "a0431cc17b97073cd118aecf0acd6ab1a77daeed89f868ab92eb126c723ef0d4",
     "io-session": "ba2cd941bde4bffefea3bf115767fbc2978322161e910b934c1b44cca5f990cc",
@@ -178,7 +182,8 @@ def profile(adreno, extended, idle=False, session=False, performance=None):
                 "io-trace": TRACE_BASE, "io-guard": CANCEL_BASE,
                 "io-pools": POOL_BASE, "io-fit": POOL_BASE,
                 "io-stage": STAGE_BASE, "io-session": SESSION_BASE,
-                "io-peach": PEACH_BASE, "io-data": DATA_BASE}.get(performance, PERF_BASE)
+                "io-peach": PEACH_BASE, **dict.fromkeys(board_io.DATA_MODES, DATA_BASE),
+                "io-reason": REASON_BASE}.get(performance, PERF_BASE)
         return base / performance, PERF_SHA[performance], 900
     if session:
         require(adreno and not (extended or idle), "pick the 900-second Adreno session alone")
@@ -278,8 +283,9 @@ def validate(*, adreno=False, extended=False, idle=False, session=False, perform
 
 def boot(*, adreno=False, extended=False, idle=False, session=False, performance=None):
     if performance in board_io.RADIO_MODES:
-        require(performance == "io-data",
-                "earlier EFI, radio and capped Data trials are offline only")
+        require(performance == "io-reclaim",
+                "earlier EFI, radio and RAM Data trials are offline only")
+    if performance in board_io.SPLIT_RADIO:
         from radio_memory import check_local
         check_local()
     n = validate(adreno=adreno, extended=extended, idle=idle, session=session, performance=performance)

@@ -62,6 +62,17 @@ def make_adt(dtb, work, cfg=None, *, runtime=False, boot_cpu_only=False):
         sys.path.pop(0)
 
 
+def check_memory_window(chosen):
+    """The ADT and the fixed-address loader must agree before packaging."""
+    import native
+    floor, span = prepare.HIGH
+    require(chosen.get(b"darwinboot-memory-size") == struct.pack("<Q", native.WINDOW)
+            and chosen.get(b"darwinboot-memory-floor") == struct.pack("<Q", floor)
+            and native.BASE == floor + 0x4000 and native.BASE + native.WINDOW < floor + span
+            and (256 << 20) <= native.WINDOW <= (16 << 30) and native.WINDOW % (2 << 20) == 0,
+            "wrong XNU memory window or floor")
+
+
 def check_smp_tree(blob):
     """Check the serialized physical ADT, including GIC offsets relative to arm-io."""
     nodes = {}
@@ -90,6 +101,7 @@ def check_smp_tree(blob):
             visit(path, depth + 1)
 
     visit(b"", 0)
+    check_memory_window(nodes.get(b"/device-tree/chosen", {}))
     cpus = [v for k, v in nodes.items() if k.startswith(b"/device-tree/cpus/")]
     ids = (0, 0x100, 0x200, 0x300, 0x400, 0x500, 0x10000, 0x10100)
     require(pos == len(blob) and len(cpus) == len(ids), "wrong core count or length")

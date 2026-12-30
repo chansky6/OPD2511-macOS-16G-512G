@@ -6,14 +6,18 @@ from prepare import require
 
 LATE_MODES = ("io-late", "io-live")
 INTERACTIVE_MODES = ("io-ready", "io-wake", "io-trace", "io-guard")
-PEACH_MODES = ("io-peach", "io-data")
+# io-desktop retains the same kernel, EFI layout and reserved DMA pools.
+# Only RADIO_MODES may stage radio files or start the worker.
+DESKTOP_MODES = ("io-desktop", "io-reason")
+DATA_MODES = ("io-data", "io-reclaim", *DESKTOP_MODES)
+PEACH_MODES = ("io-peach", *DATA_MODES)
 SESSION_RADIO = ("io-session", *PEACH_MODES)
 MANUAL_RADIO = ("io-stage", *SESSION_RADIO)
 SPLIT_RADIO = ("io-pools", "io-fit", *MANUAL_RADIO)
 CANCEL_MODES = ("io-guard", *MANUAL_RADIO)
 QUEUE_MODES = ("io-trace", "io-guard", *SPLIT_RADIO)
 CONTROL_MODES = (*SPLIT_RADIO, "io-press", "io-light", "io-radio", "io-combo", *INTERACTIVE_MODES)
-RADIO_MODES = (*SPLIT_RADIO, "io-wifi", "io-live", "io-radio", "io-combo")
+RADIO_MODES = tuple(m for m in SPLIT_RADIO if m not in DESKTOP_MODES) + ("io-wifi", "io-live", "io-radio", "io-combo")
 DEFERRED = (*LATE_MODES, "io-light", "io-combo", *INTERACTIVE_MODES)
 PANEL_MODES = ("io-panel", *DEFERRED)
 BOARD_MODES = ("io-lock", "io-panel", "io-audio", "io-wifi", *LATE_MODES, *CONTROL_MODES)
@@ -23,6 +27,7 @@ TRACE_KERNEL = "9645a85e45adb6ff755aad3307d35d38eb30ee19c57753dd2004bdb92e31e4b7
 CANCEL_KERNEL = "7dbe3921603a41b65710df5450dbf4ecc18b262a2f96bc07ef4387d004cd7927"
 POOL_KERNEL = "2e8e2ab0dc7a09a6cf707ec5de0c72cfec26a6239f67b9fa19e9175f3b90b05f"
 SESSION_KERNEL = "b2d8b3ee181370253f58195ea64f2ebb07040da07d3badb5c65bfa20fa9a7d30"
+REASON_KERNEL = "d15cf9d46bb72da67cdf6258e7824d2a4b68f12d2f859affde11227757508b01"
 DATA_KERNEL = "81374ef6567f51e9883374f26d4a41d8ff320d48b08a763d9a8fde75ae270815"
 PEACH_KERNEL = "99c4bf8c6d15497da8574df0f3e4d9fc81f4efb5b06a3dd2b3c75dfc9d346967"
 STAGE_KERNEL = "1ab828b04ad804c1ebae460848bdce76963fdc4ccd5e7abd5dbf85929dd1c195"
@@ -38,7 +43,7 @@ BUTTONS = dict(keys=["power", "volume_up", "volume_down"], backlight=["KTZ8869",
 
 
 def data_limit(mode):
-    return (2 if mode == "io-data" else 1) << 30
+    return (2 if mode in DATA_MODES else 1) << 30
 
 
 def compression(mode):
@@ -49,7 +54,9 @@ def kernel_sha(mode):
     require(mode in BOARD_MODES, "unknown board kernel")
     if mode == "io-guard":
         return CANCEL_KERNEL
-    if mode == "io-data":
+    if mode == "io-reason":
+        return REASON_KERNEL
+    if mode in DATA_MODES:
         return DATA_KERNEL
     if mode == "io-peach":
         return PEACH_KERNEL
@@ -99,10 +106,12 @@ def profile(mode):
         if mode in CANCEL_MODES:
             out.update(cancel_guard=True)
         if mode in MANUAL_RADIO:
-            out.update(manual_radio=True, three_finger_status=True)
+            out.update(manual_radio=mode in RADIO_MODES, three_finger_status=True)
+        if mode == "io-reason":
+            out.update(reset_notice=True, three_finger_data=True)
         if mode in SESSION_RADIO:
             out.update(session_status=True)
-        if mode in PEACH_MODES:
+        if mode in PEACH_MODES and mode in RADIO_MODES:
             out.update(wifi_chip="WCN7860 hw2.0", wifi_pci="17cb:110e", qdss_after_aux=True)
         return out
     return dict(BUTTONS, backlight=[]) if mode == "io-buttons" else dict(BUTTONS)

@@ -1,6 +1,8 @@
 // Standalone EFI application for the exact OPD2511 pre-VFS kernel.
 // No file, block, runtime variable, watchdog, or device controller services.
 #include "native_guard.h"
+_Static_assert(KERNEL_PA == OPD_BUILD_BASE && KERNEL_WINDOW == OPD_BUILD_WINDOW,
+               "EFI and packager disagree on XNU physical memory");
 #include "BootArgs.h"
 #include "payload.h"
 #include <Library/BaseLib.h>

@@ -1,0 +1,77 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1432,25 +1432,18 @@
+ extern volatile uint64_t native_gop_wait_stats[7], native_legacy_swap_timeouts;
+ extern void opd2511_queue_box(const char [5][64]);
+ extern volatile uint32_t native_touch_count;
+-extern void opd2511_wifi_row(const char *);
++extern bool opd2511_wifi_row(const char *);
+ static unsigned opd_wifi_show;
+ void opd2511_wifi_preview(void);
+ void opd2511_wifi_tick(void);
+ 
+-// Display one diagnostic line on request. Never wait for a GPU transfer,
+-// copy a desktop surface, or acknowledge an unfinished swap.
++#include "OpdNotice.h"
++// In the silent reset probe, three fingers request the Data counters for
++// five heartbeats. Refresh only from an idle heartbeat or a retired frame.
+ void
+ opd2511_wifi_preview(void)
+ {
+-    if (!__atomic_load_n(&opd_wifi_show, __ATOMIC_ACQUIRE) || opd2511_observation!=1 ||
+-        __atomic_exchange_n(&opd_offer_guard, 1u, __ATOMIC_ACQUIRE)) return;
+-    uint64_t done = __atomic_load_n(&native_gop_gpu_completions, __ATOMIC_ACQUIRE);
+-    if (done && native_gop_gpu_offers==done && !native_gop_gpu_failures && !native_gop_gpu_abandoned) {
+-        char status[64];
+-        opd_wifi_line(status, sizeof(status));
+-        opd2511_wifi_row(status);
+-    }
+-    __atomic_store_n(&opd_offer_guard, 0u, __ATOMIC_RELEASE);
++    if (__atomic_load_n(&opd_wifi_show, __ATOMIC_ACQUIRE)) (void)opd2511_notice(0);
+ }
+ 
+ void
+@@ -1737,6 +1730,7 @@
+ 		return;
+ 	}
+ 	opd_in_panic_flush = true;
++	(void)opd2511_notice(2);
+ 	opd_cp_append("stage=PANIC\n");
+ 	if (panic_str) {
+ 		opd_log_str("\n[opd2513] PANIC: ");
+@@ -1765,7 +1759,7 @@
+ 	opd_cp_append("stage=EARLY_PANIC\n");
+     /* The panic trap supplied a bounded local string. No filesystem, locks or allocation. */
+     if (cnt == 1 && opd2511_observation == 1 && msg &&
+-        (opd2511_boot_panel(opd2511_last_stage, msg) ||
++        (opd2511_notice(2) || opd2511_boot_panel(opd2511_last_stage, msg) ||
+          (opd2511_screen_row(0, "XNU PANIC") && opd2511_screen_row(1, msg)))) {
+         for (unsigned i = 0; i < 10; ++i) opd_udelay(1000000);
+     }
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -217,19 +217,20 @@
+ }
+ 
+ // Diagnostic text only. No desktop copies, framebuffer sampling or extra mappings.
+-void opd2511_wifi_row(const char *);
+-void
++bool opd2511_wifi_row(const char *);
++bool
+ opd2511_wifi_row(const char *line)
+ {
+     unsigned expected = 11;
+     if (!line || native_legacy_gop_virtual != opd2511_screen.va ||
+         native_legacy_gop_physical != opd2511_anchor_pa ||
+         !__atomic_compare_exchange_n(&opd2511_screen.state, &expected, 15, false,
+-                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
++                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+     struct opd_screen view = {opd2511_screen.va, opd2511_screen.stride, 3};
+-    (void)opd_screen_line(&view, 4, line, iso_font);
++    bool drawn = opd_screen_line(&view, 4, line, iso_font);
+     __asm__ volatile("dsb sy" ::: "memory");
+     __atomic_store_n(&opd2511_screen.state, 11, __ATOMIC_RELEASE);
++    return drawn;
+ }
+ 
+ bool

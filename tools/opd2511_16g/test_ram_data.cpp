@@ -2,7 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
-#include <initializer_list>
+#include <cstdio>
 static unsigned live, limit = 32;
 static void *IOMallocZero(size_t n) {
     assert(n == 4096);
@@ -32,6 +32,49 @@ struct Buffer {
         return n;
     }
 };
+
+// Optional host stress test. Use actual allocations in both drivers, never a
+// device or a disk image. The observed seed page count only models the HUD.
+template <class Disk>
+static uint64_t fillToCap(Disk &disk, SeedDisk &seed, Buffer &b, uint64_t displayMiB) {
+    constexpr uint64_t initialBytes = 5318 * 4096;
+    bool oom = false;
+    uint64_t pos = 0;
+    while (pos < disk.budget && disk.transfer(seed, &b, true, pos, 4096, oom) == 4096)
+        pos += 4096;
+    assert(oom && disk.used == disk.budget && disk.used == uint64_t(live) * 4096);
+    assert(((initialBytes + disk.used) >> 20) == displayMiB);
+    for (int n = 0; n < 718; ++n)
+        assert(!disk.transfer(seed, &b, true, pos, 4096, oom) && oom);
+    printf("MB %llu, written %llu MiB, 718 failed retries at cap\n",
+           (unsigned long long)displayMiB, (unsigned long long)(pos >> 20));
+    return pos;
+}
+
+static void pressure() {
+    SeedDisk seed{};
+    seed.bytes = OpdRamData::bytes;
+    Buffer b;
+    memset(b.data, 0x73, sizeof(b.data));
+    limit = UINT32_MAX;
+    OpdVolatile old{};
+    assert(fillToCap(old, seed, b, 1044) == 1022ULL << 20);
+    old.clear();
+    assert(!live);
+    OpdRamData disk{};
+    uint64_t pos = fillToCap(disk, seed, b, 2068);
+    assert(pos == 2044ULL << 20 && disk.peak == disk.budget);
+    Range release{0, (128ULL << 20) / 512};
+    assert(disk.discard(seed, &release, 1));
+    assert(disk.reclaimed == 32768 && disk.used == disk.budget - (128ULL << 20));
+    bool oom = false;
+    for (int n = 0; n < 718; ++n)
+        assert(disk.transfer(seed, &b, true, pos + n * 4096, 4096, oom) == 4096 && !oom);
+    assert(disk.capped == 719 && !disk.no_memory);
+    disk.clear();
+    assert(!live);
+    puts("128 MiB reclaimed, 718/718 new page writes succeeded");
+}
 
 int main() {
     uint8_t original[4096];
@@ -96,4 +139,6 @@ int main() {
     assert(io(false, 0, 4096) == 4096 && b.data[0] == 0x76);
     disk.clear();
     assert(!live && !disk.used && !disk.peak && !disk.reclaimed && !disk.capped && !disk.no_memory);
+    const char *full = getenv("OPD2511_RAM_PRESSURE");
+    if (full && !strcmp(full, "1")) pressure();
 }

@@ -21,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=False,
            performance=False, input_monitor=False, strict_gpu=False, gpu_paced=False, peripherals=False,
            late_panel=False, controls=False, interactive=False, trace_queue=False, pools=False,
-           cancel_guard=False, session_status=False, peach_radio=False, ram_data=False):
+           cancel_guard=False, session_status=False, peach_radio=False, ram_data=False, reset_notice=False):
+    require(not reset_notice or ram_data, "reset notices require the Data counter kernel")
     require(not ram_data or peach_radio, "RAM Data trial requires the staged WCN7860 profile")
     require(not peach_radio or session_status, "Peach requires staged radio diagnostics")
     require(not session_status or (pools and cancel_guard), "session counters require staged radio")
@@ -122,12 +123,20 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                                     extras.append("peach-hud.patch")
                                     if ram_data:
                                         extras.append("data-hud.patch")
+                                        if reset_notice:
+                                            extras.append("reset-hud.patch")
             if input_monitor:
                 apply_patch(work / "iceland", "opd2511-16g/input-driver.patch")
                 extras.append("input-panel.patch")
         for extra in extras:
             (patches / extra).write_bytes((ROOT / "patches/opd2511-16g" / extra).read_bytes())
             f.write(extra + "\n")
+        if reset_notice:
+            rows = (HERE / "OpdNotice.h").read_text().splitlines()
+            with (patches / "reset-hud.patch").open("a") as notice:
+                notice.write("--- /dev/null\n+++ b/pexpert/arm/OpdNotice.h\n")
+                notice.write(f"@@ -0,0 +1,{len(rows)} @@\n")
+                notice.writelines("+" + row + "\n" for row in rows)
         if monitor:
             rows = (HERE / "opd_display.h").read_text().splitlines()
             with (patches / "gui-events.patch").open("a") as monitor_patch:
@@ -155,6 +164,8 @@ def kernel(base, wake, link=False, *, readonly_root=None, monitor=False, idle=Fa
                 apply_patch(work/"iceland", "opd2511-16g/radio-trigger.patch")
                 if peach_radio:
                     apply_patch(work/"iceland", "opd2511-16g/peach-status.patch")
+    if reset_notice:
+        apply_patch(work/"iceland", "opd2511-16g/reset-driver.patch")
     require(rebuild.compile_kernel(work, cache, edk, peach_radio=peach_radio) == base / RELATIVE_KERNEL,
             "wrong output")
 

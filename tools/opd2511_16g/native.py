@@ -210,6 +210,7 @@ def link_app(out, virtual, packed, dt, image, entry, line, kernel_sha, *,
     opts = ["-O2", "-march=armv8-a+crc", "-mgeneral-regs-only", "-fshort-wchar",
             "-fno-stack-protector", "-ffreestanding", "-nostdinc", "-DMDEPKG_NDEBUG",
             "-I", incl, "-I", incl / "AArch64", "-I", DRIVER, "-I", out]
+    opts.extend([f"-DOPD_BUILD_BASE={BASE:#x}ULL", f"-DOPD_BUILD_WINDOW={WINDOW:#x}ULL"])
     if gpt_reader:
         opts.append("-DOPD_GPT_READ=1")
     if wake:
